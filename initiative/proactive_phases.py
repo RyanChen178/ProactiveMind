@@ -1,7 +1,6 @@
 """主动链路阶段管线 —— 模块按 phase 注册、依赖排序后链式执行。
 
-设计思想（与 a20b45af proactive_v2/phases.py 及其依赖的
-agent/lifecycle/phase.py 中 topo_sort_modules 对齐）：
+设计思想：
 
   - 九个固定阶段（每轮 tick 按此顺序执行）：
       proactive.tick      —— 轮次初始化
@@ -22,7 +21,6 @@ agent/lifecycle/phase.py 中 topo_sort_modules 对齐）：
     传入各模块的 run(frame)，模块返回（可能修改过的）frame
   - inspect()：每个非空 phase 输出执行顺序 + 依赖树文本
 
-ProactiveMind 命名（initiative/proactive_phases.py）独立于原仓库，
 排序与树渲染为独立实现。
 """
 
@@ -36,7 +34,6 @@ from initiative.proactive_frame import ProactiveFrame
 
 logger = logging.getLogger(__name__)
 
-
 PROACTIVE_PHASES: tuple[str, ...] = (
     "proactive.tick",
     "proactive.gate",
@@ -49,7 +46,6 @@ PROACTIVE_PHASES: tuple[str, ...] = (
     "proactive.schedule",
 )
 
-
 def _module_slot(module: object) -> str:
     """读取模块的 slot 声明；缺失或为空抛错。"""
     slot = getattr(module, "slot", None)
@@ -59,7 +55,6 @@ def _module_slot(module: object) -> str:
         )
     return slot.strip()
 
-
 def _module_requires(module: object, known_slots: set[str]) -> tuple[str, ...]:
     """读取模块的 requires 列表，只保留已知 slot（忽略外部依赖）。"""
     raw = getattr(module, "requires", ()) or ()
@@ -68,11 +63,9 @@ def _module_requires(module: object, known_slots: set[str]) -> tuple[str, ...]:
         if isinstance(slot, str) and slot in known_slots
     )
 
-
 def _is_builtin(module: object) -> bool:
     """内置模块（声明 builtin=True）不参与缺失依赖禁用。"""
     return bool(getattr(module, "builtin", False))
-
 
 def _active_slots(modules: Sequence[object]) -> set[str]:
     """迭代剔除依赖缺失的非内置模块（传递性：被禁用后依赖它的也禁用）。
@@ -102,7 +95,6 @@ def _active_slots(modules: Sequence[object]) -> set[str]:
         if not disabled:
             return active
         active -= disabled
-
 
 def sort_modules(modules: Sequence[object]) -> list[object]:
     """同 phase 内模块拓扑排序（Kahn + 声明顺序稳定 tiebreak）。
@@ -147,7 +139,6 @@ def sort_modules(modules: Sequence[object]) -> list[object]:
         raise RuntimeError(f"模块循环依赖: {', '.join(unresolved)}")
     return ordered
 
-
 def render_dependency_tree(modules: Sequence[object]) -> str:
     """把排序后的模块渲染成 ASCII 依赖树。"""
     ordered = sort_modules(modules)
@@ -185,7 +176,6 @@ def render_dependency_tree(modules: Sequence[object]) -> str:
             _render(slot, "", True)
     return "\n".join(lines)
 
-
 def inspect_modules(modules: Sequence[object]) -> str:
     """输出执行顺序列表 + 依赖树。"""
     ordered = sort_modules(modules)
@@ -195,7 +185,6 @@ def inspect_modules(modules: Sequence[object]) -> str:
     )
     tree = render_dependency_tree(modules)
     return f"执行顺序:\n{chain}\n\n依赖树:\n{tree}"
-
 
 class ProactivePhaseRunner:
     """按阶段分组并链式执行主动链路模块。"""

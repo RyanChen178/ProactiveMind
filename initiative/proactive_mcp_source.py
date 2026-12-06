@@ -1,6 +1,6 @@
 """主动链路 MCP 动态源 —— 常驻连接池 + 三渠道路由拉取。
 
-设计思想（与 a20b45af proactive_v2/mcp_sources.py 对齐）：
+设计思想：
 
   - 源配置：workspace/proactive_sources.json
       {"sources": [{"server": "feed", "channel": "content", "enabled": true}]}
@@ -18,7 +18,6 @@
   - 客户端工厂可注入（默认 mind.mcp.McpClient），
     测试用假件驱动，不启动真实子进程
 
-ProactiveMind 命名（initiative/proactive_mcp_source.py）独立于原仓库。
 """
 
 from __future__ import annotations
@@ -35,7 +34,6 @@ SOURCES_FILENAME = "proactive_sources.json"
 DEFAULT_GET_TOOL_EVENT = "get_proactive_events"
 DEFAULT_GET_TOOL_CONTEXT = "get_context"
 _VALID_CHANNELS = frozenset({"alert", "content", "context"})
-
 
 def load_source_config(workspace: Path) -> list[dict[str, Any]]:
     """读取 proactive_sources.json 的启用源列表。"""
@@ -56,7 +54,6 @@ def load_source_config(workspace: Path) -> list[dict[str, Any]]:
         and item.get("enabled", True)
         and str(item.get("server") or "").strip()
     ]
-
 
 def sources_for_channel(
     sources: list[dict[str, Any]], channel: str
@@ -82,7 +79,6 @@ def sources_for_channel(
         if ok:
             matched.append(src)
     return matched
-
 
 class McpClientPool:
     """常驻 MCP 连接池：串行调用 + 断线重连一次。"""
@@ -181,7 +177,6 @@ class McpClientPool:
             await self._drop(server)
             logger.info("[mcp_pool] 已断开: %s", server)
 
-
 def _decode(raw: Any) -> Any:
     """JSON 字符串自动反序列化；其余原样返回。"""
     if isinstance(raw, str) and raw.strip().startswith(("[", "{")):
@@ -190,7 +185,6 @@ def _decode(raw: Any) -> Any:
         except ValueError:
             return raw
     return raw
-
 
 def extract_channel_events(
     data: Any, *, server: str, channel: str
@@ -207,7 +201,6 @@ def extract_channel_events(
         events.append(enriched)
     return events
 
-
 def extract_context_items(
     data: Any, *, server: str
 ) -> list[dict[str, Any]]:
@@ -222,7 +215,6 @@ def extract_context_items(
         enriched.setdefault("_source", server)
         items.append(enriched)
     return items
-
 
 async def fetch_channel(
     pool: McpClientPool,
@@ -262,7 +254,6 @@ async def fetch_channel(
                 channel, server, get_tool, exc,
             )
     return result
-
 
 def build_gateway_fns(
     pool: McpClientPool, sources: list[dict[str, Any]]

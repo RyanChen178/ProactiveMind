@@ -1,7 +1,6 @@
 """情绪模块 —— VAD 状态接入主动链路 prompt 阶段。
 
-设计思想（与 a20b45af plugins/emotion/plugin.py 中的
-EmotionProactivePromptModule 对齐）：
+设计思想：
 
   - 每轮 prompt 阶段读取当前 VAD 情绪状态（半衰期衰减后的
     快照），计算两个输出写入 frame.slots：
@@ -20,8 +19,6 @@ EmotionProactivePromptModule 对齐）：
 
 复用 mind/emotion_state 的 compute_tick_effect / EmotionState。
 
-ProactiveMind 命名（initiative/proactive_emotion_module.py）
-独立于原仓库。
 """
 
 from __future__ import annotations
@@ -40,7 +37,6 @@ SLOT_EFFECT = "proactive:effect:emotion"
 SLOT_BASE_THRESHOLD = "proactive:base_judge_send_threshold"
 
 DEFAULT_BASE_THRESHOLD = 0.60
-
 
 class EmotionPromptModule:
     """prompt 阶段：VAD 情绪 → 语气区块 + 阈值调整效应。"""
@@ -92,7 +88,6 @@ class EmotionPromptModule:
 
         return effect.prompt_section, _effect_dict(effect, base_threshold)
 
-
 def _read_threshold(frame: ProactiveFrame) -> float:
     """从 frame.slots 读基准阈值（缺省 0.60），越界裁到 [0, 1]。"""
     raw = frame.slots.get(SLOT_BASE_THRESHOLD)
@@ -103,7 +98,6 @@ def _read_threshold(frame: ProactiveFrame) -> float:
     except (TypeError, ValueError):
         return DEFAULT_BASE_THRESHOLD
     return max(0.0, min(1.0, value))
-
 
 def _effect_dict(effect: Any, base_threshold: float) -> dict[str, Any]:
     """效应对象 → 审计 dict（含 base/final 阈值与调整量）。"""

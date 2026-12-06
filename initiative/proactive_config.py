@@ -1,6 +1,6 @@
 """主动链路配置 —— 扁平 dataclass，预设 + 覆盖驱动。
 
-设计思想（与 a20b45af proactive_v2/config.py 对齐）：
+设计思想：
 
   - 一个扁平 ProactiveConfig dataclass 承载全部主动链路参数
   - 分四组字段：
@@ -11,13 +11,11 @@
       Agent Tick 参数 —— max_steps / content_limit / cooldown / drift
   - 大部分算法参数内置在策略里，用户只调预设和少量覆盖
 
-ProactiveMind 命名（initiative/proactive_config.py）独立于原仓库。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
-
 
 @dataclass
 class ProactiveConfig:
@@ -79,7 +77,6 @@ class ProactiveConfig:
         from dataclasses import replace as _replace
 
         return _replace(self, **changes)  # type: ignore[arg-type]
-
 
 def config_field_names() -> list[str]:
     """返回全部字段名（测试与校验用）。"""

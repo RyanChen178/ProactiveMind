@@ -1,6 +1,6 @@
 """主动链路数据源模块 —— 三路取数 + 限额 + context 兜底门控。
 
-设计思想（与 a20b45af proactive_v2/modules_source.py 对齐）：
+设计思想：
 
   - source 阶段把外部数据源的三路内容预取进 frame.slots：
       alerts  —— 高优告警，直接透传（不限额、不筛选）
@@ -20,7 +20,6 @@
 
 复用 initiative.data_sources.DataSourceManager 的三路语义。
 
-ProactiveMind 命名（initiative/proactive_source.py）独立于原仓库。
 """
 
 from __future__ import annotations
@@ -39,14 +38,12 @@ SLOT_FALLBACK_OPEN = "context_as_fallback_open"
 
 DEFAULT_CONTENT_LIMIT = 5
 
-
 def _split_compound_key(compound_key: str) -> tuple[str, str] | None:
     """拆 "{source}:{id}" 复合键；格式不对返回 None。"""
     parts = str(compound_key or "").split(":", 1)
     if len(parts) != 2 or not parts[0] or not parts[1]:
         return None
     return parts[0], parts[1]
-
 
 def _to_plain(item: Any) -> dict[str, Any]:
     """把 DataSourceItem（dataclass）或 dict 统一转成普通 dict。"""
@@ -57,7 +54,6 @@ def _to_plain(item: Any) -> dict[str, Any]:
     if is_dataclass(item) and not isinstance(item, type):
         return asdict(item)
     return dict(item)
-
 
 class ProactiveSource:
     """三路数据源取数器（独立容错 + 限额 + context 门控）。"""
@@ -110,7 +106,6 @@ class ProactiveSource:
         except Exception as exc:
             logger.warning("[source] context 拉取失败: %s", exc)
             return []
-
 
 class ProactiveSourceModule:
     """source 阶段的 phase 模块壳：三路预取写进 frame.slots。"""

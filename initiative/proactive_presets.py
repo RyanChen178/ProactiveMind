@@ -1,6 +1,6 @@
 """主动链路预设配置 —— 多种调参档位（daily / quiet / ...）。
 
-设计思想（与 a20b45af proactive_v2/presets.py 对齐）：
+设计思想：
 
   - 用 TypedDict 声明每段配置的字段结构（不引入 Pydantic，保持纯 stdlib）
   - 顶层 PRESETS 是 name → PresetConfig 的字典
@@ -8,23 +8,19 @@
   - STRATEGY_PARAMS：内部固定参数，不对外暴露
   - resolve_preset(name, overrides) 把白名单覆盖合并到基础预设上
 
-ProactiveMind 命名（initiative/proactive_presets.py）独立于原仓库。
 """
 
 from __future__ import annotations
 
 from typing import TypedDict
 
-
 class TriggerPreset(TypedDict):
     tick_interval_s0: int
     tick_interval_s1: int
     tick_jitter: float
 
-
 class GatePreset(TypedDict):
     judge_send_threshold: float
-
 
 class AnyActionPreset(TypedDict):
     anyaction_enabled: bool
@@ -36,16 +32,13 @@ class AnyActionPreset(TypedDict):
     anyaction_reset_hour_local: int
     anyaction_timezone: str
 
-
 class SafetyPreset(TypedDict):
     delivery_dedupe_hours: int
     message_dedupe_recent_n: int
 
-
 class ContextPreset(TypedDict):
     context_only_daily_max: int
     context_only_min_interval_hours: int
-
 
 class PresetConfig(TypedDict):
     trigger: TriggerPreset
@@ -53,7 +46,6 @@ class PresetConfig(TypedDict):
     anyaction: AnyActionPreset
     safety: SafetyPreset
     context: ContextPreset
-
 
 # 预设档位定义
 PRESETS: dict[str, PresetConfig] = {
@@ -115,7 +107,6 @@ PRESETS: dict[str, PresetConfig] = {
     },
 }
 
-
 # 内部固定参数（不对外暴露）
 STRATEGY_PARAMS = {
     "score_weight_energy": 0.35,
@@ -123,7 +114,6 @@ STRATEGY_PARAMS = {
     "recent_chat_messages": 20,
     "interval_seconds": 1800,
 }
-
 
 # 允许通过 overrides 覆盖的 key 白名单
 ALLOWED_OVERRIDE_KEYS: dict[str, frozenset[str]] = {
@@ -148,13 +138,11 @@ ALLOWED_OVERRIDE_KEYS: dict[str, frozenset[str]] = {
     }),
 }
 
-
 def get_preset(name: str) -> PresetConfig:
     """按名取预设；未找到时降级为 daily。"""
     if name in PRESETS:
         return PRESETS[name]
     return PRESETS["daily"]
-
 
 def resolve_preset(
     name: str, overrides: dict[str, dict[str, object]] | None = None
@@ -172,7 +160,6 @@ def resolve_preset(
             if key in allowed:
                 base[section][key] = value
     return base  # type: ignore[return-value]
-
 
 def preset_names() -> list[str]:
     """返回所有可用预设名（按声明顺序）。"""

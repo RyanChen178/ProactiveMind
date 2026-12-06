@@ -1,6 +1,6 @@
 """主动推送评分 —— 决定本轮候选是否值得发。
 
-设计思想（基于 a20b45af proactive_v2/judge.py 的多维评分思想）：
+设计思想：
 
   - 四个评分维度（每个 [0, 1]）：
       energy_score       —— 当前活跃度（idle 越久越接近 1）
@@ -15,7 +15,6 @@
 依赖：所有维度与阈值都用 dataclass + duck typing
 （任何有 .idle_minutes / .recent_deliveries / .quality / .interest 属性的对象都行）。
 
-ProactiveMind 命名（initiative/proactive_judge.py）独立于原仓库。
 """
 
 from __future__ import annotations
@@ -27,7 +26,7 @@ from typing import Any, Protocol
 
 logger = logging.getLogger(__name__)
 
-# 默认权重（与 a20b45af 中典型配置同构）
+# 默认权重
 DEFAULT_WEIGHTS: dict[str, float] = {
     "energy": 0.35,
     "recency": 0.15,
@@ -35,7 +34,6 @@ DEFAULT_WEIGHTS: dict[str, float] = {
     "interest": 0.25,
 }
 DEFAULT_SEND_THRESHOLD = 0.60
-
 
 @dataclass
 class JudgeFeatures:
@@ -46,7 +44,6 @@ class JudgeFeatures:
     context_quality: float | None = None
     interest_score: float | None = None
 
-
 @dataclass
 class JudgeResult:
     """评分结果。"""
@@ -56,12 +53,10 @@ class JudgeResult:
     per_dimension: dict[str, float] = field(default_factory=dict)
     reason: str = ""
 
-
 class _ScorerProvider(Protocol):
     """可选的 LLM 评分源（外部可注入；不注入时降级到本地默认）。"""
 
     def score_features(self, features: JudgeFeatures) -> JudgeFeatures: ...
-
 
 def _clamp01(value: float) -> float:
     if value < 0.0:
@@ -70,13 +65,11 @@ def _clamp01(value: float) -> float:
         return 1.0
     return value
 
-
 def _energy_score(idle_minutes: float, idle_scale_minutes: float) -> float:
     """idle 越久 → 越接近 1（指数逼近）。"""
     if idle_scale_minutes <= 0:
         return 0.0
     return _clamp01(1.0 - math.exp(-idle_minutes / idle_scale_minutes))
-
 
 def _recency_penalty(recent_delivery_count: int, cap: int) -> float:
     """近期推送数越多 → 越接近 0（推得太多就别再推了）。"""
@@ -84,13 +77,11 @@ def _recency_penalty(recent_delivery_count: int, cap: int) -> float:
         return 1.0
     return _clamp01(1.0 - recent_delivery_count / cap)
 
-
 def _normalize(value: float | None, default: float) -> float:
     """None → 默认值（外部未提供）；越界裁到 [0, 1]。"""
     if value is None:
         return _clamp01(default)
     return _clamp01(value)
-
 
 class ProactiveJudge:
     """主动推送评分器。"""

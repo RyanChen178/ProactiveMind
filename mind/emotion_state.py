@@ -1,6 +1,6 @@
 """主动链路 VAD 情绪状态 —— 持久化与衰减。
 
-设计思想（与 akashic-agent a20b45af emotion plugin 对齐）：
+设计思想：
 
   - 三维 VAD：Valence（效价，正负情感）/ Arousal（唤醒度）/ Dominance（支配感）
   - 状态持久化到 SQLite（每个 workspace 一个 emotion.db）
@@ -9,8 +9,6 @@
   - 完整事件审计：emotion_events 表记录每条变更的 before/after/原因
   - 每 tick 一次 effect 快照：emotion_effects 表记录当时阈值调整依据
 
-ProactiveMind 的命名/路径与参考项目独立，但核心机制（VAD + 衰减 +
-反馈更新 + SQLite WAL）一致。
 """
 
 from __future__ import annotations
@@ -43,7 +41,6 @@ FEEDBACK_DELTAS: dict[str, tuple[float, float, str]] = {
 _MIN_DELTA_VALUE = -0.05
 _MAX_DELTA_VALUE = 0.10
 
-
 @dataclass(frozen=True)
 class EmotionState:
     valence: float
@@ -58,7 +55,6 @@ class EmotionState:
             "dominance": self.dominance,
             "updated_at": self.updated_at,
         }
-
 
 @dataclass(frozen=True)
 class EmotionEffect:
@@ -75,7 +71,6 @@ class EmotionEffect:
     tone_label: str
     expected_effect: str
     prompt_section: str
-
 
 def open_db(path: Path) -> sqlite3.Connection:
     """初始化 SQLite 数据库（WAL 模式），返回连接。
@@ -145,7 +140,6 @@ def open_db(path: Path) -> sqlite3.Connection:
     conn.commit()
     return conn
 
-
 def get_state(conn: sqlite3.Connection) -> EmotionState:
     """读取当前 VAD 状态（首次访问时初始化为中性）。"""
     row = conn.execute(
@@ -158,10 +152,8 @@ def get_state(conn: sqlite3.Connection) -> EmotionState:
         updated_at=str(row["updated_at"]),
     )
 
-
 def _clamp(value: float, lo: float = VALUE_MIN, hi: float = VALUE_MAX) -> float:
     return max(lo, min(hi, value))
-
 
 def _decay(state: EmotionState, now: datetime) -> EmotionState:
     """按时间衰减：与上次更新的时间差越大，越靠近中性。"""
@@ -181,7 +173,6 @@ def _decay(state: EmotionState, now: datetime) -> EmotionState:
         updated_at=state.updated_at,
     )
 
-
 def classify_feedback_delta(feedback_type: str, confidence: str = "medium") -> tuple[float, float, str]:
     """把反馈类型映射成 (Δvalence, Δdominance, reason 标签)。"""
     key = feedback_type
@@ -190,7 +181,6 @@ def classify_feedback_delta(feedback_type: str, confidence: str = "medium") -> t
     if key not in FEEDBACK_DELTAS:
         key = "neutral"
     return FEEDBACK_DELTAS[key]
-
 
 def apply_feedback(
     conn: sqlite3.Connection,
@@ -257,7 +247,6 @@ def apply_feedback(
         conn.rollback()
     return after
 
-
 def _tone_label(state: EmotionState) -> str:
     """把 VAD 数值映射为可读标签。"""
     v = state.valence
@@ -267,12 +256,10 @@ def _tone_label(state: EmotionState) -> str:
         return "negative"
     return "neutral"
 
-
 def _threshold_delta(state: EmotionState) -> float:
     """情绪阈值调整：积极情绪小幅降门槛（更愿意推），消极情绪小幅升门槛。"""
     # [-1, 1] 映射到 [max_delta_value, min_delta_value]
     return _clamp(-state.valence * 0.05, _MIN_DELTA_VALUE, _MAX_DELTA_VALUE)
-
 
 def _expected_effect(tone: str) -> str:
     return {
@@ -281,14 +268,12 @@ def _expected_effect(tone: str) -> str:
         "neutral": "tone_neutral",
     }.get(tone, "tone_neutral")
 
-
 def _prompt_section(state: EmotionState, tone: str) -> str:
     if tone == "positive":
         return f"用户当前情绪积极（valence={state.valence:.2f}），可适度主动关怀。"
     if tone == "negative":
         return f"用户当前情绪低落（valence={state.valence:.2f}），保持简洁、不打扰。"
     return f"用户情绪中性（valence={state.valence:.2f}），按需推送。"
-
 
 def compute_tick_effect(
     conn: sqlite3.Connection,

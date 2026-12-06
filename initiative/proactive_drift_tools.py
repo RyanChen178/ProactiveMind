@@ -1,6 +1,6 @@
 """主动链路漂移工具集 —— 漂移运行中暴露给 LLM 的受限工具。
 
-设计思想（与 a20b45af proactive_v2/drift_tools.py 对齐）：
+设计思想：
 
   - DriftRunContext：一次漂移运行的轻量状态
       message_sent —— message_push 是否已成功（单次 run 限一次）
@@ -22,7 +22,6 @@
 工具采用 arguments-dict 约定（async execute(arguments: dict)），
 可直接注册进 ProactiveMind 的 ToolRegistry。
 
-ProactiveMind 命名（initiative/proactive_drift_tools.py）独立于原仓库。
 """
 
 from __future__ import annotations
@@ -38,7 +37,6 @@ from initiative.proactive_drift_state import DriftStateStore
 logger = logging.getLogger(__name__)
 
 _VALID_MESSAGE_RESULTS = frozenset({"sent", "silent"})
-
 
 @dataclass
 class DriftRunContext:
@@ -61,17 +59,14 @@ class DriftRunContext:
         self.finished = False
         self.mounted_servers.clear()
 
-
 def _ok(payload: dict[str, Any] | None = None) -> str:
     body = {"ok": True}
     if payload:
         body.update(payload)
     return json.dumps(body, ensure_ascii=False)
 
-
 def _err(message: str) -> str:
     return json.dumps({"error": message}, ensure_ascii=False)
-
 
 def _normalize_media(
     *, image: str = "", media: list[str] | str | None = None
@@ -85,7 +80,6 @@ def _normalize_media(
     elif media:
         paths.extend(str(item).strip() for item in media)
     return [p for p in paths if p]
-
 
 class PushMessageTool:
     """message_push —— 向用户发一条消息（单次运行限一次）。"""
@@ -168,7 +162,6 @@ class PushMessageTool:
         self._ctx.message_sent = True
         logger.info("[drift_tools] message_push ok")
         return _ok()
-
 
 class FinishDriftTool:
     """finish_drift —— 终止工具：保存进度并结束本次漂移。"""
@@ -261,7 +254,6 @@ class FinishDriftTool:
         )
         return _ok()
 
-
 class MountServerTool:
     """mount_server —— 挂载已连接的 MCP server 工具到本次漂移。"""
 
@@ -329,7 +321,6 @@ class MountServerTool:
             {"ok": True, "tools": sorted(names), "new": sorted(new)},
             ensure_ascii=False,
         )
-
 
 class BoundedWebFetchTool:
     """包装既有 web_fetch 工具，把返回 JSON 的 text 截断到 max_chars。"""

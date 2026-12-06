@@ -1,7 +1,6 @@
 """主动链路总装配 —— 把全部积木组装成可运行的 kernel + loop。
 
-设计思想（与 a20b45af 的 agent_tick_factory / bootstrap/proactive.py
-总装配语义对齐，但自包含、依赖注入）：
+设计思想（自包含、依赖注入）：
 
   - ProactiveEngineDeps：收集全部外部依赖（可选居多，
     缺省时对应能力自动缺席，不阻断装配）
@@ -21,8 +20,7 @@
   - 返回 (kernel, loop)，调用方负责 kernel.start() → loop.run()
     → loop.stop() → kernel.stop() 的生命周期
 
-复用全部已有积木；ProactiveMind 命名
-（initiative/proactive_builder.py）独立于原仓库。
+复用全部已有积木。
 """
 
 from __future__ import annotations
@@ -44,7 +42,6 @@ from initiative.proactive_source import ProactiveSource, ProactiveSourceModule
 
 logger = logging.getLogger(__name__)
 
-
 @dataclass
 class ProactiveEngineDeps:
     """主动链路装配所需的外部依赖（全部可选，缺省即缺席）。"""
@@ -56,7 +53,6 @@ class ProactiveEngineDeps:
     daynight_config: DayNightConfig | None = None
     gateway: DataGateway | None = None
     extra_modules: list[Any] = field(default_factory=list)
-
 
 def build_proactive_engine(
     cfg: Any,
@@ -111,7 +107,6 @@ def build_proactive_engine(
         len(modules), session_key or "-", deps.gateway is not None,
     )
     return kernel, loop
-
 
 def _session_key(cfg: Any) -> str:
     """cfg 的 channel + chat_id 组合会话键。"""

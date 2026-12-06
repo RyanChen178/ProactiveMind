@@ -1,6 +1,6 @@
 """JSON 抽取工具 —— 从 LLM 响应中安全取出 JSON 对象。
 
-设计思想（与 a20b45af proactive_v2/json_utils.py 对齐）：
+设计思想：
 
   - LLM 经常把 JSON 包在 markdown 代码块（```json ... ```）或
     加前后说明文字，本工具先剥壳再匹配
@@ -8,7 +8,6 @@
   - 解析后必须是 dict（list/标量都拒绝），类型契约清晰
   - 失败抛 ValueError 而非静默返回 None，调用方必须显式处理
 
-ProactiveMind 命名（initiative/json_extract.py）独立于原仓库。
 """
 
 from __future__ import annotations
@@ -18,7 +17,6 @@ import re
 from typing import Any
 
 _JSON_OBJECT_RE = re.compile(r"\{[\s\S]*\}")
-
 
 def extract_json_text(text: str) -> str:
     """从文本中抽出最可能的 JSON 字符串。
@@ -38,7 +36,6 @@ def extract_json_text(text: str) -> str:
     if match:
         return match.group()
     return payload
-
 
 def extract_json_object(text: str) -> dict[str, Any]:
     """从文本中抽 JSON 并解析为 dict。失败抛 ValueError。

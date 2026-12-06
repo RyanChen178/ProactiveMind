@@ -1,6 +1,6 @@
 """主动链路内核 —— 全部积木的收口：生命周期 + 单轮 tick。
 
-设计思想（与 a20b45af agent/core/proactive_kernel.py 对齐）：
+设计思想：
 
   - ProactiveKernel 把九阶段管线包装成一个可独立启动/停止/
     单轮执行的完整对象：
@@ -21,7 +21,6 @@
 复用 initiative.proactive_phases.ProactivePhaseRunner 与
 initiative.proactive_gateway.DataGateway。
 
-ProactiveMind 命名（initiative/proactive_kernel.py）独立于原仓库。
 """
 
 from __future__ import annotations
@@ -38,7 +37,6 @@ logger = logging.getLogger(__name__)
 
 # gateway 预取结果并入 initial slots 的键名
 GATEWAY_SLOTS_PREFIX = "proactive:"
-
 
 class ProactiveKernel:
     """主动链路内核：模块生命周期 + 单轮 tick 收口。"""

@@ -1,6 +1,6 @@
 """主动链路漂移状态 —— skill 扫描、运行记录与全局漂移历史。
 
-设计思想（与 a20b45af proactive_v2/drift_state.py 对齐）：
+设计思想：
 
   - Skill 扫描：遍历 skills 目录（可选 builtin 目录），读每个
     skill 的 SKILL.md frontmatter（name / description / requires_mcp）
@@ -15,7 +15,6 @@
 frontmatter 解析用纯正则（key: value + YAML 列表项），不引入
 YAML 依赖；持久化用 json + 临时文件原子替换。
 
-ProactiveMind 命名（initiative/proactive_drift_state.py）独立于原仓库。
 """
 
 from __future__ import annotations
@@ -39,10 +38,8 @@ DRIFT_FILENAME = "drift.json"
 _VALID_STATUS = frozenset({"idle", "in_progress"})
 _VALID_MESSAGE_RESULTS = frozenset({"sent", "silent"})
 
-
 def _clip(text: Any, limit: int) -> str:
     return str(text or "").strip()[:limit]
-
 
 def _parse_iso(text: Any) -> datetime | None:
     raw = str(text or "").strip()
@@ -52,7 +49,6 @@ def _parse_iso(text: Any) -> datetime | None:
         return datetime.fromisoformat(raw)
     except (ValueError, TypeError):
         return None
-
 
 def parse_frontmatter(content: str) -> dict[str, str | list[str]]:
     """解析 Markdown frontmatter（--- 包围的 YAML 子集）。
@@ -99,7 +95,6 @@ def parse_frontmatter(content: str) -> dict[str, str | list[str]]:
             i += 1
     return metadata
 
-
 @dataclass
 class SkillMeta:
     """一个漂移 skill 的元信息（SKILL.md + state.json 合成）。"""
@@ -112,7 +107,6 @@ class SkillMeta:
     next: str = ""
     requires_mcp: list[str] = field(default_factory=list)
     builtin: bool = False
-
 
 def _atomic_save_json(path: Path, payload: dict[str, Any]) -> None:
     """先写临时文件再原子替换，避免半写状态。"""
@@ -131,7 +125,6 @@ def _atomic_save_json(path: Path, payload: dict[str, Any]) -> None:
             pass
         raise
 
-
 def _load_json(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
@@ -141,7 +134,6 @@ def _load_json(path: Path) -> dict[str, Any]:
         logger.warning("[drift_state] 读取失败 %s: %s", path, exc)
         return {}
     return raw if isinstance(raw, dict) else {}
-
 
 class DriftStateStore:
     """漂移 skill 状态仓库。"""

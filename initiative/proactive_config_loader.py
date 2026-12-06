@@ -1,6 +1,6 @@
 """主动链路配置加载与校验。
 
-设计思想（与 a20b45af proactive_v2/config_loader.py 对齐）：
+设计思想：
 
   - load_proactive_config(p) 从 dict 加载为 ProactiveConfig
   - 校验链（顺序执行）：
@@ -17,7 +17,6 @@
 复用 initiative.proactive_presets 的 PRESETS / ALLOWED_OVERRIDE_KEYS /
 STRATEGY_PARAMS。
 
-ProactiveMind 命名（initiative/proactive_config_loader.py）独立于原仓库。
 """
 
 from __future__ import annotations
@@ -32,12 +31,10 @@ from initiative.proactive_presets import (
     STRATEGY_PARAMS,
 )
 
-
 class ProactiveConfigError(Exception):
     """主动链路配置错误。"""
 
     pass
-
 
 # 允许出现在 proactive 根下的键（防止旧平铺键混入）
 _ALLOWED_ROOT_KEYS = frozenset({
@@ -70,7 +67,6 @@ _ALLOWED_DRIFT_KEYS = frozenset({
     "min_interval_hours",
 })
 
-
 def _check_forbidden_root_keys(p: dict[str, Any]) -> None:
     forbidden = set(p.keys()) - _ALLOWED_ROOT_KEYS
     if forbidden:
@@ -78,7 +74,6 @@ def _check_forbidden_root_keys(p: dict[str, Any]) -> None:
             f"proactive 配置中出现非法的根级键: {', '.join(sorted(forbidden))}。"
             "请使用 profile / profiles / target 等分块方式配置。"
         )
-
 
 def _validate_overrides(overrides: dict[str, Any]) -> None:
     """overrides 两层白名单校验：类别 + 键。"""
@@ -100,7 +95,6 @@ def _validate_overrides(overrides: dict[str, Any]) -> None:
                     f"overrides.{category}.{key} 不在白名单中。"
                     f"允许的键: {', '.join(sorted(allowed))}"
                 )
-
 
 def _validate_ranges(flat: dict[str, Any]) -> None:
     """数值范围校验：阈值 / 概率序 / tick 间隔递减。"""
@@ -139,7 +133,6 @@ def _validate_ranges(flat: dict[str, Any]) -> None:
                 f"tick_interval_s1 必须 >= 1，当前值: {s1}"
             )
 
-
 def _validate_profiles(user_profiles: dict[str, Any]) -> None:
     for name, values in user_profiles.items():
         if not isinstance(values, dict):
@@ -149,7 +142,6 @@ def _validate_profiles(user_profiles: dict[str, Any]) -> None:
             )
         _validate_overrides(values)
 
-
 def _validate_agent_keys(agent: dict[str, Any]) -> None:
     forbidden = set(agent.keys()) - _ALLOWED_AGENT_KEYS
     if forbidden:
@@ -157,7 +149,6 @@ def _validate_agent_keys(agent: dict[str, Any]) -> None:
             f"proactive.agent 出现非法键: {', '.join(sorted(forbidden))}。"
             f"允许键: {', '.join(sorted(_ALLOWED_AGENT_KEYS))}"
         )
-
 
 def _validate_drift_keys(drift: dict[str, Any]) -> None:
     forbidden = set(drift.keys()) - _ALLOWED_DRIFT_KEYS
@@ -167,7 +158,6 @@ def _validate_drift_keys(drift: dict[str, Any]) -> None:
             f"允许键: {', '.join(sorted(_ALLOWED_DRIFT_KEYS))}"
         )
 
-
 def _deep_merge(dst: dict[str, Any], src: dict[str, Any]) -> dict[str, Any]:
     for key, value in src.items():
         if isinstance(value, dict) and isinstance(dst.get(key), dict):
@@ -175,7 +165,6 @@ def _deep_merge(dst: dict[str, Any], src: dict[str, Any]) -> dict[str, Any]:
         else:
             dst[key] = copy.deepcopy(value)
     return dst
-
 
 def _merge_profiles(user_profiles: dict[str, Any]) -> dict[str, Any]:
     """把用户自定义 profiles deep merge 到内置 PRESETS 上。"""
@@ -188,7 +177,6 @@ def _merge_profiles(user_profiles: dict[str, Any]) -> dict[str, Any]:
             merged[name] = copy.deepcopy(values)
     return merged
 
-
 def _flatten_sections(preset: dict[str, Any]) -> dict[str, Any]:
     """把分节预设（trigger/gate/...）展平成单层 dict。"""
     flat: dict[str, Any] = {}
@@ -196,7 +184,6 @@ def _flatten_sections(preset: dict[str, Any]) -> dict[str, Any]:
         if isinstance(values, dict):
             flat.update(values)
     return flat
-
 
 def load_proactive_config(p: dict[str, Any]) -> ProactiveConfig:
     """从配置字典加载 ProactiveConfig。

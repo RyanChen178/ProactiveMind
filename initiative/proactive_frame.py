@@ -1,6 +1,6 @@
 """主动链路 Frame —— 一轮 tick 的数据载体。
 
-设计思想（与 a20b45af proactive_v2/frame.py 对齐）：
+设计思想：
 
   - 一轮主动决策 = 一个 ProactiveFrame
   - 三段式结构：
@@ -23,10 +23,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-
 def _empty_slots() -> dict[str, Any]:
     return {}
-
 
 @dataclass(frozen=True)
 class ProactiveTickInput:
@@ -35,13 +33,11 @@ class ProactiveTickInput:
     session_key: str
     started_at: datetime
 
-
 @dataclass
 class ProactiveTickResult:
     """一轮 tick 的可写输出。"""
 
     base_score: float | None = None
-
 
 @dataclass
 class ProactiveFrame:
@@ -50,7 +46,6 @@ class ProactiveFrame:
     input: ProactiveTickInput
     slots: dict[str, Any] = field(default_factory=_empty_slots)
     output: ProactiveTickResult | None = None
-
 
 def new_frame(
     session_key: str,
@@ -66,7 +61,6 @@ def new_frame(
         ),
         slots=dict(slots or {}),
     )
-
 
 # 命名兼容旧调用方
 new_proactive_frame = new_frame

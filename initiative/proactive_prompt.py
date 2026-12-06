@@ -1,6 +1,6 @@
 """主动链路提示词组装 —— 决策指令 + 运行时上下文 frame。
 
-设计思想（与 a20b45af proactive_v2/modules_prompt.py 对齐）：
+设计思想：
 
   - build_system_prompt(plugin_sections)：
       静态决策指令（角色定位 / 数据优先级 / 分类任务 / 工具职责 /
@@ -22,7 +22,6 @@
 
 指令文本为独立撰写（机制与结构等价，措辞原创）。
 
-ProactiveMind 命名（initiative/proactive_prompt.py）独立于原仓库。
 """
 
 from __future__ import annotations
@@ -42,7 +41,6 @@ SLOT_PROMPT_CONTEXT = "prompt:context"
 WORKSPACE_CONTEXT_LIMIT = 3000
 CONTEXT_JSON_LIMIT = 900
 
-
 @dataclass
 class PromptData:
     """一轮 tick 的三路数据快照（gateway 预取结果）。"""
@@ -51,7 +49,6 @@ class PromptData:
     content_meta: list[dict[str, Any]] = field(default_factory=list)
     content_store: dict[str, str] = field(default_factory=dict)
     context: list[dict[str, Any]] = field(default_factory=list)
-
 
 DECISION_DIRECTIVE = """你是主动推送决策引擎，任务是判断此刻是否该给用户发消息、发什么。
 
@@ -86,7 +83,6 @@ Context（背景参考）。三类数据的优先级固定为 Alert > Content > 
 - 语气自然如朋友分享；来源可靠时在对应段落后自然附原始链接，
   不集中堆到末尾，不杜撰链接。
 - 静默结束是正当选择，没有实质内容时不要强行发。"""
-
 
 class ProactivePromptBuilder:
     """主动推送提示词组装器。"""
@@ -251,7 +247,6 @@ class ProactivePromptBuilder:
             "注：本段为参考信息，优先级最低；判断时间相关字段时以带 _local "
             "后缀的本地时间为准。\n" + payload
         )
-
 
 class ProactivePromptModule:
     """prompt 阶段的 phase 模块壳：把组装结果写进 frame.slots。"""

@@ -1,6 +1,6 @@
 """主动链路数据网关 —— 三路并行预取 + 正文按需缓存。
 
-设计思想（与 a20b45af proactive_v2/gateway.py 对齐）：
+设计思想：
 
   - 在决策开始前把全部输入并行预取完（tick 的静态快照）：
       alerts  —— 直接透传完整内容
@@ -19,7 +19,6 @@
 web_fetch_fn 注入约定：接受 url 位置参数、可等待、返回正文文本
 （返回空值视为失败）。比绑定具体工具对象更通用。
 
-ProactiveMind 命名（initiative/proactive_gateway.py）独立于原仓库。
 """
 
 from __future__ import annotations
@@ -34,7 +33,6 @@ logger = logging.getLogger(__name__)
 DEFAULT_MAX_CHARS = 8000
 DEFAULT_CONTENT_LIMIT = 5
 
-
 @dataclass
 class GatewayResult:
     """一轮 tick 的静态输入快照。"""
@@ -46,7 +44,6 @@ class GatewayResult:
     # 复合键 → 正文（抓取失败为空字符串）
     content_store: dict[str, str] = field(default_factory=dict)
 
-
 def _compound_key(event: dict[str, Any]) -> str:
     """事件 → "{ack_server}:{id}" 复合键。"""
     item_id = str(
@@ -54,7 +51,6 @@ def _compound_key(event: dict[str, Any]) -> str:
     )
     ack_server = str(event.get("ack_server") or event.get("source") or "")
     return f"{ack_server}:{item_id}"
-
 
 class DataGateway:
     """三路并行预取网关。"""

@@ -1,6 +1,6 @@
 """主动链路消解模块 —— 决策收尾：三段查重后落成 send/skip。
 
-设计思想（与 a20b45af proactive_v2/modules_resolve.py 对齐）：
+设计思想：
 
   - 三段决策（顺序短路）：
       1. 终止动作非 reply —— 直接 skip（透传 skip_reason）
@@ -22,7 +22,6 @@
 
 复用 initiative.proactive_deduper.MessageDeduper。
 
-ProactiveMind 命名（initiative/proactive_resolve.py）独立于原仓库。
 """
 
 from __future__ import annotations
@@ -46,7 +45,6 @@ POST_GUARD_ACK_TTL_HOURS = 24
 ACTION_SEND = "send"
 ACTION_SKIP = "skip"
 
-
 @dataclass
 class ResolveDecision:
     """消解结果。"""
@@ -55,7 +53,6 @@ class ResolveDecision:
     reason: str = ""  # no_content / delivery_dedupe / message_dedupe / passed
     delivery_key: str = ""
     message: str = ""
-
 
 def normalize_url(raw: str) -> str:
     """URL 归一化：小写 scheme/host、去尾斜杠、丢 fragment 与多余部分。"""
@@ -67,7 +64,6 @@ def normalize_url(raw: str) -> str:
     return urlunsplit(
         (parts.scheme.lower(), parts.netloc.lower(), path, parts.query, "")
     )
-
 
 def build_delivery_key(
     *,
@@ -104,7 +100,6 @@ def build_delivery_key(
     else:
         key_src = str(final_message or "")[:500]
     return sha1(key_src.encode("utf-8")).hexdigest()[:16]
-
 
 class ProactiveResolver:
     """三段查重决策器。"""
@@ -185,7 +180,6 @@ class ProactiveResolver:
             message=final_message,
         )
 
-
 def ack_ttl_for(
     item_id: str,
     *,
@@ -201,7 +195,6 @@ def ack_ttl_for(
     if item_id in interesting_ids:
         return UNCITED_ACK_TTL_HOURS
     return None
-
 
 def build_ack_plan(
     *,
@@ -227,7 +220,6 @@ def build_ack_plan(
         if ttl is not None:
             plan.append((item_id, ttl))
     return plan
-
 
 class ProactiveResolveModule:
     """resolve 阶段的 phase 壳。"""

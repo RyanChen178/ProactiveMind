@@ -1,6 +1,6 @@
 """主动链路调度模块 —— 计算下一轮 tick 的等待间隔。
 
-设计思想（与 a20b45af proactive_v2/modules_schedule.py 对齐）：
+设计思想：
 
   - 三档决策：
       1. 无 presence —— 固定间隔 cfg.interval_seconds（trace: fixed_no_presence）
@@ -16,7 +16,6 @@
 复用 initiative.energy 的 compute_energy / d_energy /
 next_tick_from_score 与 proactive_config.ProactiveConfig（duck typing）。
 
-ProactiveMind 命名（initiative/proactive_schedule.py）独立于原仓库。
 """
 
 from __future__ import annotations
@@ -32,7 +31,6 @@ logger = logging.getLogger(__name__)
 
 SLOT_NEXT_INTERVAL = "next_tick_interval"
 SLOT_BASE_SCORE = "base_score"
-
 
 class ProactiveScheduler:
     """下一轮 tick 间隔计算器。"""
@@ -92,7 +90,6 @@ class ProactiveScheduler:
             mode="adaptive",
         )
         return interval
-
 
 class ProactiveScheduleModule:
     """schedule 阶段的 phase 模块壳：frame.slots 进出。"""

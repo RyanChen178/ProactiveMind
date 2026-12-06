@@ -1,6 +1,6 @@
 """主动推送反馈接线 —— 跨 tick 记录 + 统计快照接入管线。
 
-设计思想（与 a20b45af plugins/proactive_feedback/plugin.py 对齐）：
+设计思想：
 
   - 反馈发生在推送之后的下一次用户回复（跨 tick 时序），
     因此分两个组件：
@@ -22,8 +22,6 @@
 复用 mind/feedback_scorer（评分）、mind/feedback_db（落库）、
 mind/feedback_stats（聚合）。
 
-ProactiveMind 命名（initiative/proactive_feedback_module.py）
-独立于原仓库。
 """
 
 from __future__ import annotations
@@ -41,13 +39,11 @@ logger = logging.getLogger(__name__)
 
 SLOT_FEEDBACK_STATS = "proactive:feedback:stats"
 
-
 def _as_text(item: Any) -> str:
     """推送条目（dict 或 str）→ 文本。"""
     if isinstance(item, dict):
         return str(item.get("content") or item.get("title") or "")
     return str(item)
-
 
 class FeedbackRecorder:
     """跨 tick 反馈记录器：用户回复 → 评分 → 落库。"""
@@ -116,7 +112,6 @@ class FeedbackRecorder:
                 pass
         return score
 
-
 class FeedbackStatsModule:
     """prompt 阶段：近期反馈统计快照写进 frame.slots。"""
 
@@ -158,7 +153,6 @@ class FeedbackStatsModule:
             return None
         finally:
             reporter.close()
-
 
 def _latest_session(sessions: dict[str, int]) -> str:
     """取事件数最多的会话键（快照聚焦主要会话）。"""

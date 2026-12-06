@@ -1,6 +1,6 @@
 """主动链路 Sensor —— 感知层：从会话与 presence 收集近期上下文。
 
-设计思想（与 a20b45af proactive_v2/sensor.py 对齐）：
+设计思想：
 
   - target_session_key()：从 cfg 解析 channel/chat_id → 组合 session key
   - last_user_at()：委托 presence.Store.get_last_user_at
@@ -9,7 +9,6 @@
     按时间倒序
   - 异常安全：session 取不到 / message 字段缺失都不抛错，降级返回 []
 
-ProactiveMind 命名（initiative/proactive_sensor.py）独立于原仓库，
 不依赖 agent.prompting / session.manager 等内部模块，用 duck typing
 接受任何具有 .get_or_create(key)→session 的对象 + .messages 列表的 session。
 """
@@ -20,9 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
-
 CONTENT_PREVIEW_CHARS = 200
-
 
 @dataclass
 class RecentProactiveMessage:
@@ -33,20 +30,16 @@ class RecentProactiveMessage:
     state_summary_tag: str = "none"
     source_refs: list[Any] = field(default_factory=list)
 
-
 class _SessionLike(Protocol):
     """最小 session 协议：拥有 .messages 列表。"""
 
     messages: list[dict[str, Any]]
 
-
 class _SessionsAPI(Protocol):
     def get_or_create(self, key: str) -> _SessionLike: ...
 
-
 class _PresenceAPI(Protocol):
     def get_last_user_at(self, key: str) -> datetime | None: ...
-
 
 @dataclass
 class _SensorConfig:
@@ -55,7 +48,6 @@ class _SensorConfig:
     default_channel: str = ""
     default_chat_id: str = ""
     recent_chat_messages: int = 20
-
 
 class ProactiveSensor:
     """主动链路感知层：把会话与 presence 上下文打包给后续模块。"""

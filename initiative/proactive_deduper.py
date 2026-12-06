@@ -1,6 +1,6 @@
 """主动推送去重 —— 判断新消息是否与近期推送过雷同。
 
-设计思想（与 a20b45af proactive_v2/judge.py 中 MessageDeduper 对齐）：
+设计思想：
 
   - 把近期 N 条 proactive 消息 + 新消息 + 状态标签喂给 LLM，
     让它返回 JSON：{is_duplicate: bool, reason: str}
@@ -9,7 +9,6 @@
     "1) ...\n---\n2) ..." 格式
   - _recent_meta / _field 是字段提取工具，兼容 dict 与对象两种形态
 
-ProactiveMind 命名（initiative/proactive_deduper.py）独立于原仓库。
 不依赖具体 LLMProvider 抽象，只要求 .chat() 接口返回带 .content 字段的对象。
 """
 
@@ -25,7 +24,6 @@ logger = logging.getLogger(__name__)
 DUPE_MAX_TOKENS_CAP = 128
 PLACEHOLDER_REASON = ""
 
-
 class _ChatLike(Protocol):
     """最小 LLM 协议：chat() 返回带 .content 字段的对象。"""
 
@@ -37,13 +35,11 @@ class _ChatLike(Protocol):
         max_tokens: int | None = ...,
     ) -> Any: ...
 
-
 def _field(raw: Any, name: str, default: str = "") -> str:
     """从 dict 或对象取字段，统一返回字符串。"""
     if isinstance(raw, dict):
         return str(raw.get(name, default) or default).strip()
     return str(getattr(raw, name, default) or default).strip()
-
 
 def _recent_meta(message: Any) -> list[str]:
     """组装消息的元数据片段：时间戳、状态标签。"""
@@ -59,7 +55,6 @@ def _recent_meta(message: Any) -> list[str]:
         meta.append(f"state_tag={tag}")
     return meta
 
-
 def format_recent_entries(messages: Iterable[Any]) -> str:
     """把近期消息列表序列化为 "1) ...\n---\n2) ..." 文本。
 
@@ -74,7 +69,6 @@ def format_recent_entries(messages: Iterable[Any]) -> str:
         suffix = f" ({'; '.join(meta)})" if meta else ""
         lines.append(f"[{index}]{suffix} {content}")
     return "\n---\n".join(lines)
-
 
 def _build_prompt(
     new_message: str,
@@ -100,7 +94,6 @@ def _build_prompt(
             ),
         },
     ]
-
 
 class MessageDeduper:
     """基于 LLM 的主动推送去重器。"""

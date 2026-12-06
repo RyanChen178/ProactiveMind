@@ -1,6 +1,6 @@
 """昼夜 gate 模块 —— 夜间静默时段压低主动推送通过概率。
 
-设计思想（与 a20b45af plugins/daynight_gate/plugin.py 对齐）：
+设计思想：
 
   - 配置：本地时区 + 起止时间（HH:MM）+ 夜间通过概率
   - 白天（窗口外）：frame 原样透传，不写任何槽位
@@ -17,8 +17,7 @@
 时间判定基于 frame.input.started_at 转本地时区，
 不依赖系统时钟（可测）。
 
-ProactiveMind 命名（initiative/proactive_daynight_module.py）
-独立于原仓库，配置用 dataclass + 手写校验（不引 pydantic）。
+配置用 dataclass + 手写校验（不引 pydantic）。
 """
 
 from __future__ import annotations
@@ -34,7 +33,6 @@ SLOT_PASS_PROBABILITY = "proactive:gate:pass_probability"
 SLOT_GATE_REASON = "proactive:gate:reason"
 SLOT_EFFECT = "proactive:effect:daynight_gate"
 
-
 def _parse_hhmm(value: str) -> time:
     """解析 HH:MM 为 time；格式错抛 ValueError。"""
     parts = str(value or "").strip().split(":")
@@ -48,7 +46,6 @@ def _parse_hhmm(value: str) -> time:
         raise ValueError(f"时间超出范围: {value!r}")
     return time(hour=hour, minute=minute)
 
-
 def _in_window(now: time, start: time, end: time) -> bool:
     """判断当前时间是否在 [start, end) 窗口内（支持跨午夜）。"""
     if start == end:
@@ -57,7 +54,6 @@ def _in_window(now: time, start: time, end: time) -> bool:
         return start <= now < end
     # 跨午夜：22:00-06:00 → >=22:00 或 <06:00
     return now >= start or now < end
-
 
 @dataclass(frozen=True)
 class DayNightConfig:
@@ -83,7 +79,6 @@ class DayNightConfig:
             ZoneInfo(self.timezone)
         except ZoneInfoNotFoundError as exc:
             raise ValueError(f"未知时区: {self.timezone}") from exc
-
 
 class DayNightGateModule:
     """夜间静默 gate：窗口内压低通过概率。"""

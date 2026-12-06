@@ -1,6 +1,6 @@
 """主动链路主循环 —— 顶层装配：sleep → tick → 按分数排下一轮。
 
-设计思想（与 a20b45af proactive_v2/loop.py 对齐）：
+设计思想：
 
   - run() 循环结构：
       while running:
@@ -22,7 +22,6 @@
 复用 initiative.proactive_phases.ProactivePhaseRunner 与
 initiative.proactive_schedule.ProactiveScheduler。
 
-ProactiveMind 命名（initiative/proactive_loop.py）独立于原仓库。
 """
 
 from __future__ import annotations
@@ -38,7 +37,6 @@ from initiative.proactive_schedule import ProactiveScheduler, SLOT_BASE_SCORE
 logger = logging.getLogger(__name__)
 
 DEFAULT_FIRST_INTERVAL = 60
-
 
 class ProactiveLoop:
     """主动链路定时 tick 主循环。"""

@@ -1,6 +1,6 @@
 """主动推送反馈事件 SQLite 持久化。
 
-设计思想（与参考项目 proactive_feedback/db 对齐）：
+设计思想：
 
   - 单表 proactive_feedback_events 存储每条用户反馈事件
   - UNIQUE(user_message_id, proactive_message_id) 约束保证事件去重
@@ -18,7 +18,6 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-
 @dataclass(frozen=True)
 class FeedbackEvent:
     """一条主动推送反馈事件。"""
@@ -35,7 +34,6 @@ class FeedbackEvent:
     candidate_count: int
     matched_by: str
     reason: str
-
 
 def open_db(path: Path) -> sqlite3.Connection:
     """初始化 SQLite 数据库，返回连接。"""
@@ -73,7 +71,6 @@ def open_db(path: Path) -> sqlite3.Connection:
     )
     conn.commit()
     return conn
-
 
 def insert_feedback(conn: sqlite3.Connection, event: FeedbackEvent) -> int:
     """插入一条反馈事件；同 user_message_id 旧记录被删除以保证唯一。
@@ -120,7 +117,6 @@ def insert_feedback(conn: sqlite3.Connection, event: FeedbackEvent) -> int:
     conn.commit()
     return int(cursor.lastrowid or 0)
 
-
 def list_session_events(
     conn: sqlite3.Connection,
     session_key: str,
@@ -139,7 +135,6 @@ def list_session_events(
     ).fetchall()
     return [dict(row) for row in rows]
 
-
 def events_for_proactive(
     conn: sqlite3.Connection,
     proactive_message_id: str,
@@ -155,7 +150,6 @@ def events_for_proactive(
     ).fetchall()
     return [dict(row) for row in rows]
 
-
 def delete_session_events(conn: sqlite3.Connection, session_key: str) -> int:
     """删除某会话的全部反馈事件（清理 / GDPR）。"""
     cursor = conn.execute(
@@ -164,7 +158,6 @@ def delete_session_events(conn: sqlite3.Connection, session_key: str) -> int:
     )
     conn.commit()
     return cursor.rowcount
-
 
 def event_count_by_type(
     conn: sqlite3.Connection,
@@ -184,7 +177,6 @@ def event_count_by_type(
             (session_key,),
         ).fetchall()
     return {row["feedback_type"]: int(row["n"]) for row in rows}
-
 
 def avg_metric_by_type(
     conn: sqlite3.Connection,

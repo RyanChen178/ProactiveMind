@@ -1,6 +1,6 @@
 """主动链路投递模块 —— 决策结果的最终发送与落库。
 
-设计思想（与 a20b45af proactive_v2/modules_deliver.py 对齐）：
+设计思想：
 
   - deliver 阶段消费 resolve/judge 的决策结果：
       decision=send → 三步投递流水线
@@ -20,7 +20,6 @@
 复用 initiative.proactive_deduper.MessageDeduper 与
 initiative.proactive_state.ProactiveStateStore。
 
-ProactiveMind 命名（initiative/proactive_deliver.py）独立于原仓库。
 """
 
 from __future__ import annotations
@@ -41,7 +40,6 @@ SLOT_DELIVERY_REASON = "delivery_reason"
 
 DECISION_SEND = "send"
 DECISION_SKIP = "skip"
-
 
 class ProactiveDeliverer:
     """投递执行器：去重闸 → 发送 → 落库。"""
@@ -152,7 +150,6 @@ class ProactiveDeliverer:
             )
         except Exception as exc:
             logger.warning("[deliver] tick 日志写入失败: %s", exc)
-
 
 class ProactiveDeliverModule:
     """deliver 阶段的 phase 模块壳。"""

@@ -1,6 +1,6 @@
 """主动链路 SQLite 状态持久化。
 
-设计思想（与 a20b45af proactive_v2/state.py 对齐）：
+设计思想：
 
   - 三类表：
       deliveries            —— 推送去重 + ack 跟踪（按 message_id + session）
@@ -10,7 +10,6 @@
   - WAL + NORMAL synchronous 平衡吞吐与持久性
   - close() 幂等；__del__ 兜底回收
 
-ProactiveMind 命名（initiative/proactive_state.py）独立于原仓库。
 """
 
 from __future__ import annotations
@@ -28,7 +27,6 @@ from typing import Any, Iterator
 log = logging.getLogger(__name__)
 
 DEFAULT_DB_NAME = "proactive_state.db"
-
 
 @dataclass
 class DeliveryRecord:
@@ -49,11 +47,9 @@ class DeliveryRecord:
             "payload_preview": self.payload_preview,
         }
 
-
 def _utcnow() -> datetime:
     """统一取 UTC 当前时间，便于测试 patch。"""
     return datetime.now(timezone.utc)
-
 
 def _parse_iso(text: str) -> datetime | None:
     """解析 ISO 时间字符串，失败返回 None。"""
@@ -61,7 +57,6 @@ def _parse_iso(text: str) -> datetime | None:
         return datetime.fromisoformat(text)
     except (ValueError, TypeError):
         return None
-
 
 class ProactiveStateStore:
     """主动链路本地状态持久化。"""

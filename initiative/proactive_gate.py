@@ -1,6 +1,6 @@
 """主动推送准入 Gate —— 决定本轮 tick 是否能推送。
 
-设计思想（与 a20b45af proactive_v2/modules_gate.py 中 ProactiveGateChain 对齐）：
+设计思想：
 
   - 五个 gate 顺序检查，任一不过即 blocked：
       1. 目标 chat_id 非空
@@ -15,7 +15,6 @@
 依赖最小化：state_store / any_action_gate / rng 都接受 duck typing，
 方便单测用 SimpleNamespace 注入。
 
-ProactiveMind 命名（initiative/proactive_gate.py）独立于原仓库。
 """
 
 from __future__ import annotations
@@ -30,7 +29,6 @@ from initiative.proactive_tick_context import AgentTickContext
 
 logger = logging.getLogger(__name__)
 
-
 @dataclass
 class GateResult:
     """Gate 决策结果。"""
@@ -40,7 +38,6 @@ class GateResult:
     base_score: float | None = None
     context_as_fallback_open: bool = False
 
-
 class _AnyActionGate(Protocol):
     def should_act(
         self,
@@ -48,7 +45,6 @@ class _AnyActionGate(Protocol):
         now_utc: datetime,
         last_user_at: datetime | None,
     ) -> tuple[bool, Any]: ...
-
 
 class _StateStoreLike(Protocol):
     """state_store 最小协议：冷却窗口 + 上下文回退时间查询。"""
@@ -64,7 +60,6 @@ class _StateStoreLike(Protocol):
     def count_context_only_in_window(
         self, session_key: str, hours: float,
     ) -> int: ...
-
 
 class ProactiveGateChain:
     """主动推送五段式准入链。"""

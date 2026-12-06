@@ -1,6 +1,6 @@
 """主动链路契约 —— metrics 归一化与时间格式化。
 
-设计思想（与 a20b45af proactive_v2/contracts.py 对齐）：
+设计思想：
 
   - normalize_metrics：把任意 dict 压成可观测上报的小型载荷
     - 限制 key 数量（防止爆炸）
@@ -29,13 +29,11 @@ _TIME_KEYS = frozenset({
     "last_seen", "updated_at", "published_at", "timestamp", "ts",
 })
 
-
 def trim_text(text: str, limit: int) -> str:
     """超过 limit 截断并加 '...' 标记。"""
     if len(text) <= limit:
         return text
     return text[:limit] + "..."
-
 
 def normalize_metrics(metrics: Any) -> dict[str, Any] | None:
     """把任意 dict 归一化为可观测上报负载。
@@ -71,11 +69,9 @@ def normalize_metrics(metrics: Any) -> dict[str, Any] | None:
 
     return normalized or None
 
-
 def looks_like_time_key(key: str) -> bool:
     """识别 key 是否像时间字段（白名单或 _at/_time/_ts 后缀）。"""
     return key in _TIME_KEYS or key.endswith(_TIME_KEY_SUFFIXES)
-
 
 def resolve_tz(value: str | tzinfo | None) -> tzinfo | None:
     """把字符串（zoneinfo 名）或 tzinfo 转 tzinfo 对象。"""
@@ -90,7 +86,6 @@ def resolve_tz(value: str | tzinfo | None) -> tzinfo | None:
         except ZoneInfoNotFoundError:
             return None
     return value
-
 
 def format_local_time(raw: str, local_tz: str | tzinfo | None = None) -> str | None:
     """把 ISO 时间字符串转成本地时区格式化字符串。

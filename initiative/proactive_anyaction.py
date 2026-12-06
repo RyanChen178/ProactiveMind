@@ -1,6 +1,6 @@
 """主动推送 AnyAction 频控 —— 按日配额 + 最小间隔 + idle 概率门。
 
-设计思想（与 a20b45af proactive_v2/anyaction.py 对齐）：
+设计思想：
 
   - QuotaStore：本地 JSON 持久化每日动作计数
     - 按本地时区 + cfg.anyaction_reset_hour_local 划分窗口
@@ -15,7 +15,6 @@
 
 依赖最小化：cfg 用 duck typing（attr 可取）；rng 接受 random.Random 或 None。
 
-ProactiveMind 命名（initiative/proactive_anyaction.py）独立于原仓库。
 不依赖 core.common.timekit / infra.persistence.json_store，用纯 stdlib。
 """
 
@@ -32,9 +31,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-
 DEFAULT_QUOTA_FILE = "anyaction_quota.json"
-
 
 @dataclass
 class QuotaSnapshot:
@@ -45,14 +42,12 @@ class QuotaSnapshot:
     used: int
     last_action_at: datetime | None
 
-
 def _safe_zone(name):
     try:
         from zoneinfo import ZoneInfo
         return ZoneInfo(name)
     except Exception:
         return timezone.utc
-
 
 def _parse_iso(text):
     if not text:
@@ -61,7 +56,6 @@ def _parse_iso(text):
         return datetime.fromisoformat(text)
     except (ValueError, TypeError):
         return None
-
 
 class QuotaStore:
     """本地 JSON 持久化每日动作计数。"""
@@ -152,7 +146,6 @@ class QuotaStore:
         self._state["used"] = int(self._state.get("used", 0)) + 1
         self._state["last_action_at"] = now_utc.isoformat()
         self._save()
-
 
 class AnyActionGate:
     """后台 AnyAction 通用层：硬规则 + 概率门。"""

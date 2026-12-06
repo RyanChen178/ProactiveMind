@@ -1,6 +1,6 @@
 """主动推送反馈评分 —— 引用归一化与分类打标。
 
-设计思想（与参考项目 proactive_feedback/scorer 对齐）：
+设计思想：
 
   1. 文本清洗：合并空白、截断到 max_chars
   2. 引用归一化：去掉 Markdown 标记 / 控制字符 / 统一大小写
@@ -15,8 +15,6 @@
      - neutral：无法判定
   6. 置信度：high / medium / low，按匹配相似度分级
 
-ProactiveMind 命名与参考项目独立（mind/feedback_scorer.py），
-路径与算法同构。
 """
 
 from __future__ import annotations
@@ -33,14 +31,12 @@ QUOTE_PREFIX = "被回复消息"
 # 主动推送消息 metadata 字段
 _PROACTIVE_KEYS = ("proactive", "is_proactive")
 
-
 @dataclass(frozen=True)
 class QuoteParts:
     """从主动推送消息中拆分出的引用片段。"""
 
     quoted_text: str | None
     current_text: str
-
 
 @dataclass(frozen=True)
 class FeedbackScore:
@@ -55,13 +51,11 @@ class FeedbackScore:
     reason: str
     lag_seconds: int | None
 
-
-# 分类阈值（参考项目同款语义）
+# 分类阈值
 EXACT_MATCH_THRESHOLD = 0.85  # pa_score ≥ 此值视为 explicit_quote
 TOKEN_OVERLAP_HIGH = 0.5  # token 重叠率 ≥ 此值视为 topic_follow
 TOKEN_OVERLAP_MEDIUM = 0.25  # token 重叠率中等置信度
 SPLIT_TOKEN_RE = re.compile(r"[\w\u4e00-\u9fff]+", re.UNICODE)
-
 
 def clean_text(text: str, max_chars: int = 1200) -> str:
     """合并空白、去除首尾空白、可选截断。"""
@@ -70,7 +64,6 @@ def clean_text(text: str, max_chars: int = 1200) -> str:
     collapsed = re.sub(r"\s+", " ", text).strip()
     return collapsed[:max_chars]
 
-
 def normalize_quote_text(text: str, max_chars: int = 1200) -> str:
     """规范化引用文本：剥离被回复消息包装 + 去 Markdown 标记 + 小写化 + 去标点。"""
     parsed = parse_quote_parts(text)
@@ -78,7 +71,6 @@ def normalize_quote_text(text: str, max_chars: int = 1200) -> str:
     cleaned = clean_text(base, max_chars=max_chars).lower()
     cleaned = re.sub(r"[*_`#>\[\]()]", "", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip()
-
 
 def tokenize(text: str) -> list[str]:
     """简单分词：中文字符按单字，英文/数字按词，过滤长度 1 的英文。"""
@@ -90,7 +82,6 @@ def tokenize(text: str) -> list[str]:
     # 汉字逐字
     tokens.extend(ch for ch in lowered if "一" <= ch <= "鿿")
     return tokens
-
 
 def parse_quote_parts(content: str) -> QuoteParts:
     """拆分系统注入的"被回复消息 X：【你当前新消息】 ..."格式。"""
@@ -108,7 +99,6 @@ def parse_quote_parts(content: str) -> QuoteParts:
     quoted_text = clean_text(quoted, max_chars=300) or None
     return QuoteParts(quoted_text=quoted_text, current_text=after.strip())
 
-
 def is_proactive_message(extra: dict | str | None) -> bool:
     """判定一条消息是否由主动推送产生。"""
     if not extra:
@@ -121,7 +111,6 @@ def is_proactive_message(extra: dict | str | None) -> bool:
     # 字符串格式容错
     lowered = extra.lower()
     return ("proactive" in lowered) and ("true" in lowered)
-
 
 def _char_overlap(a: str, b: str) -> float:
     """两字符串的字面相似度（按较短字符串归一化）。
@@ -140,7 +129,6 @@ def _char_overlap(a: str, b: str) -> float:
     matched = sum(1 for ch in short if ch in long_chars)
     return min(1.0, matched / len(short))
 
-
 def _token_overlap(a: str, b: str) -> float:
     """两字符串 token 重叠率（intersection / min(|A|, |B|)）。"""
     ta = set(tokenize(a))
@@ -152,7 +140,6 @@ def _token_overlap(a: str, b: str) -> float:
     if denom <= 0:
         return 0.0
     return len(intersection) / denom
-
 
 def _compute_lag_seconds(proactive_ts: str | None, user_ts: str | None) -> int | None:
     """计算用户响应与主动推送的时间间隔（秒）。"""
@@ -166,7 +153,6 @@ def _compute_lag_seconds(proactive_ts: str | None, user_ts: str | None) -> int |
         return max(0, int((u - p).total_seconds()))
     except (ValueError, TypeError):
         return None
-
 
 def score_feedback(
     proactive_content: str,
@@ -241,7 +227,6 @@ def score_feedback(
         reason=reason,
         lag_seconds=_compute_lag_seconds(proactive_ts, user_ts),
     )
-
 
 def feedback_score_from_event(event: dict) -> FeedbackScore:
     """从 MindLoop 事件数据 dict 中提取字段并评分（适配 EventHub 事件）。"""

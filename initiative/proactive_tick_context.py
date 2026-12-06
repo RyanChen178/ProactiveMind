@@ -1,14 +1,16 @@
-"""主动链路 Tick 上下文 —— 一轮 tick 的元数据容器。
+"""主动链路 Tick 上下文 —— 一轮 tick 的元数据与裁决状态容器。
 
-设计思想（与 a20b45af proactive_v2/context.py 中 AgentTickContext 对齐）：
+设计思想：
 
-  - 每轮 tick 一个 AgentTickContext 实例
-  - 最小字段：tick_id / now_utc / session_key
-  - 额外数据通过 dict-style attributes 持有，方便扩展
-  - 用 dataclass + field(default_factory) 保证可变性
+  - 每轮 tick 一个 AgentTickContext 实例，贯穿 gate → source → prompt →
+    judge → deliver → resolve 全阶段
+  - 数据层字段由网关预取填充（mark_*_prefetched 三兄弟）
+  - 裁决状态字段由 agent 工具循环逐步写入：
+      interesting / discarded —— 内容分类结果（复合键集合）
+      draft / final message  —— 推送草稿与最终内容
+      terminal_action        —— reply / skip 终止开关
+  - steps_taken 记录工具调用步数，供裁决循环封顶
 
-ProactiveMind 命名（initiative/proactive_tick_context.py）独立于原仓库。
-这里只挑核心元数据落地，完整版（30+ 字段）按需再扩展。
 """
 
 from __future__ import annotations
@@ -16,18 +18,62 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-
+from typing import Literal
 
 def new_tick_id() -> str:
     """生成一个短随机 tick id。"""
     return uuid.uuid4().hex[:8]
 
-
 @dataclass
 class AgentTickContext:
-    """一轮 tick 的最小上下文载体。"""
+    """一轮 tick 的完整上下文载体。"""
 
     tick_id: str = field(default_factory=new_tick_id)
     now_utc: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     session_key: str = ""
     context_as_fallback_open: bool = False
+
+    # ── 网关预取结果（tick 启动前由数据网关填充）─────────────────────
+    # 含 ack_server 字段的告警 / 内容元数据列表
+    fetched_alerts: list[dict] = field(default_factory=list)
+    fetched_contents: list[dict] = field(default_factory=list)
+    fetched_context: list[dict] = field(default_factory=list)
+    alerts_fetched: bool = False
+    contents_fetched: bool = False
+    context_fetched: bool = False
+    # 复合键 → 正文（预取失败时为空串）；tick 结束后由外层清空
+    content_store: dict[str, str] = field(default_factory=dict)
+
+    # ── 裁决分类结果（工具循环逐步写入，复合键 "{ack_server}:{id}"）──
+    discarded_item_ids: set[str] = field(default_factory=set)   # 本质不感兴趣
+    interesting_item_ids: set[str] = field(default_factory=set)  # 命中兴趣
+
+    # ── 终止状态（由 finish 工具写入）───────────────────────────────
+    terminal_action: Literal["reply", "skip"] | None = None
+    skip_reason: str = ""
+    skip_note: str = ""
+    draft_message: str = ""
+    draft_evidence: list[str] = field(default_factory=list)
+    final_message: str = ""
+    cited_item_ids: list[str] = field(default_factory=list)     # 复合键列表
+    steps_taken: int = 0
+
+    # ── 网关预取结果填充入口 ────────────────────────────────────────
+
+    def mark_alerts_prefetched(self, alerts: list[dict]) -> None:
+        """记录本轮告警预取结果。"""
+        self.fetched_alerts = alerts
+        self.alerts_fetched = True
+
+    def mark_contents_prefetched(
+        self, contents: list[dict], content_store: dict[str, str]
+    ) -> None:
+        """记录本轮内容预取结果与正文缓存。"""
+        self.fetched_contents = contents
+        self.content_store = content_store
+        self.contents_fetched = True
+
+    def mark_context_prefetched(self, context_rows: list[dict]) -> None:
+        """记录本轮背景上下文预取结果。"""
+        self.fetched_context = context_rows
+        self.context_fetched = True
