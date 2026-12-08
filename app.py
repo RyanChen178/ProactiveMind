@@ -272,6 +272,7 @@ async def control_server_entry() -> None:
 async def proactive_engine_entry() -> None:
     """启动主动引擎（[proactive] 段配置驱动，kernel + loop 全链路）。"""
     from mind.provider import LLMProvider
+    from mind.session_store import SessionStore
     from initiative.data_sources import DataSourceManager
     from initiative.proactive_builder import (
         ProactiveEngineDeps,
@@ -280,6 +281,10 @@ async def proactive_engine_entry() -> None:
     from initiative.proactive_config_loader import (
         ProactiveConfigError,
         load_proactive_config,
+    )
+    from initiative.proactive_engine_deps import (
+        build_agent_tool_deps,
+        build_refiner_loop,
     )
     from initiative.proactive_state import ProactiveStateStore
 
@@ -310,6 +315,7 @@ async def proactive_engine_entry() -> None:
         llm_provider = None
 
     state_store = ProactiveStateStore(config.workspace / "proactive.db")
+    session_store = SessionStore(config.workspace / "sessions.db")
 
     async def _stdout_send(message: str) -> bool:
         """默认发送通道：控制台输出（正式渠道后续接入）。"""
@@ -322,10 +328,17 @@ async def proactive_engine_entry() -> None:
         emotion_db_path=config.workspace / "emotion" / "emotion.db",
         feedback_db_path=config.workspace / "feedback" / "feedback.db",
         llm_provider=llm_provider,
+        tool_deps=build_agent_tool_deps(session_store=session_store),
         state_store=state_store,
         send_fn=_stdout_send,
     )
     kernel, loop = build_proactive_engine(engine_cfg, deps)
+
+    # 记忆精炼循环（LLM 可用时后台运行）
+    refiner_loop = build_refiner_loop(llm_provider, config.workspace)
+    refiner_task = None
+    if refiner_loop is not None:
+        refiner_task = asyncio.create_task(refiner_loop.run())
 
     print(
         f"ProactiveMind Engine — {engine_cfg.default_channel}:"
@@ -337,8 +350,17 @@ async def proactive_engine_entry() -> None:
     finally:
         loop.stop()
         await kernel.stop()
+        if refiner_loop is not None:
+            refiner_loop.stop()
+        if refiner_task is not None:
+            refiner_task.cancel()
+            try:
+                await refiner_task
+            except asyncio.CancelledError:
+                pass
         presence.close()
         state_store.close()
+        session_store.close()
 
 
 def _parse_setup_args(args: list[str]) -> dict[str, str | bool]:
