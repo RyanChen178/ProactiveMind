@@ -20,7 +20,7 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -170,6 +170,24 @@ class ProactiveStateStore:
                 (session_key, limit),
             ).fetchall()
         return [row["message_id"] for row in rows]
+
+    def has_recent_delivery(
+        self, session_key: str, message_id: str, hours: int
+    ) -> bool:
+        """时间窗内是否已推送过同指纹（投递级查重）。"""
+        cutoff = (
+            _utcnow() - timedelta(hours=max(0, hours))
+        ).isoformat()
+        with self._tx() as conn:
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS n FROM deliveries
+                WHERE session_key = ? AND message_id = ?
+                  AND pushed_at >= ?
+                """,
+                (session_key, message_id, cutoff),
+            ).fetchone()
+        return bool(row["n"])
 
     def last_delivery_at(self, session_key: str) -> datetime | None:
         """最近一次推送时间（按 session）。"""

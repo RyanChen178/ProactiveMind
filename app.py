@@ -271,6 +271,7 @@ async def control_server_entry() -> None:
 
 async def proactive_engine_entry() -> None:
     """启动主动引擎（[proactive] 段配置驱动，kernel + loop 全链路）。"""
+    from mind.provider import LLMProvider
     from initiative.data_sources import DataSourceManager
     from initiative.proactive_builder import (
         ProactiveEngineDeps,
@@ -280,6 +281,7 @@ async def proactive_engine_entry() -> None:
         ProactiveConfigError,
         load_proactive_config,
     )
+    from initiative.proactive_state import ProactiveStateStore
 
     try:
         config = load_config("config.toml")
@@ -300,11 +302,28 @@ async def proactive_engine_entry() -> None:
         sys.exit(1)
 
     presence = PresenceStore(config.workspace / "presence.db")
+    # 裁决 LLM：主运行时可用才装配 judge 阶段，缺席时引擎降级运行
+    try:
+        llm_provider = LLMProvider.from_config(config)
+    except Exception as exc:
+        print(f"（裁决 LLM 不可用，judge 阶段缺席: {exc}）")
+        llm_provider = None
+
+    state_store = ProactiveStateStore(config.workspace / "proactive.db")
+
+    async def _stdout_send(message: str) -> bool:
+        """默认发送通道：控制台输出（正式渠道后续接入）。"""
+        print(f"\n[proactive] >>> {message}\n", flush=True)
+        return True
+
     deps = ProactiveEngineDeps(
         presence=presence,
         data_sources=DataSourceManager(),
         emotion_db_path=config.workspace / "emotion" / "emotion.db",
         feedback_db_path=config.workspace / "feedback" / "feedback.db",
+        llm_provider=llm_provider,
+        state_store=state_store,
+        send_fn=_stdout_send,
     )
     kernel, loop = build_proactive_engine(engine_cfg, deps)
 
@@ -319,6 +338,7 @@ async def proactive_engine_entry() -> None:
         loop.stop()
         await kernel.stop()
         presence.close()
+        state_store.close()
 
 
 def _parse_setup_args(args: list[str]) -> dict[str, str | bool]:

@@ -69,8 +69,8 @@ class MinimalBuildTest(unittest.IsolatedAsyncioTestCase):
 
     def test_module_count_minimal(self) -> None:
         kernel, _ = build_proactive_engine(_cfg())
-        # 昼夜 gate + schedule = 2
-        self.assertEqual(len(kernel._all_modules()), 2)
+        # 昼夜 gate + prompt + resolve + schedule = 4
+        self.assertEqual(len(kernel._all_modules()), 4)
 
     async def test_minimal_tick_runs(self) -> None:
         kernel, loop = build_proactive_engine(_cfg())
@@ -137,7 +137,7 @@ class FullBuildTest(unittest.IsolatedAsyncioTestCase):
 
         deps = ProactiveEngineDeps(extra_modules=[FakeJudge()])
         kernel, _ = build_proactive_engine(_cfg(), deps)
-        self.assertEqual(len(kernel._all_modules()), 3)
+        self.assertEqual(len(kernel._all_modules()), 5)
         score = await kernel.run_tick("s")
         self.assertAlmostEqual(score, 0.66)
 
@@ -182,6 +182,122 @@ class FullBuildTest(unittest.IsolatedAsyncioTestCase):
         await loop.run()
         self.assertEqual(loop.tick_count, 2)
         self.assertEqual(len(clock.sleeps), 2)
+
+
+class FullChainTest(unittest.IsolatedAsyncioTestCase):
+    """裁决全链：prompt → judge(工具循环) → resolve → deliver。"""
+
+    def setUp(self) -> None:
+        self.tmp = _TmpDir()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _make_provider(self, script: list):
+        from dataclasses import dataclass, field
+
+        @dataclass
+        class _TC:
+            id: str
+            name: str
+            arguments: dict = field(default_factory=dict)
+
+        @dataclass
+        class _Resp:
+            content: str = ""
+            tool_calls: list = field(default_factory=list)
+
+        class _Provider:
+            async def chat(self, messages, tools=None, max_tokens=None):
+                if not script:
+                    return _Resp(content="(完)")
+                call = script.pop(0)
+                return _Resp(tool_calls=[
+                    _TC(call["id"], call["name"], call["input"])
+                ])
+
+        return _Provider()
+
+    async def test_reply_reaches_send_fn(self) -> None:
+        from initiative.proactive_state import ProactiveStateStore
+
+        sent: list[str] = []
+
+        async def send_fn(message: str) -> bool:
+            sent.append(message)
+            return True
+
+        gw = DataGateway()
+
+        async def fake_run():
+            return GatewayResult(
+                alerts=[{
+                    "ack_server": "alarm", "event_id": "a1",
+                    "title": "服务器告警", "kind": "alert",
+                }],
+                content_meta=[{"id": "feed:c1", "title": "CS 赛果"}],
+                content_store={"feed:c1": "NAVI 夺冠"},
+            )
+
+        gw.run = fake_run  # type: ignore[assignment]
+        state = ProactiveStateStore(self.tmp.path / "proactive.db")
+        provider = self._make_provider([
+            {"id": "1", "name": "mark_interesting",
+             "input": {"item_ids": ["feed:c1"]}},
+            {"id": "2", "name": "message_push",
+             "input": {"message": "NAVI 夺冠了",
+                       "evidence": ["feed:c1"]}},
+            {"id": "3", "name": "finish_turn",
+             "input": {"decision": "reply"}},
+        ])
+        deps = ProactiveEngineDeps(
+            gateway=gw,
+            llm_provider=provider,
+            state_store=state,
+            send_fn=send_fn,
+        )
+        kernel, _ = build_proactive_engine(_cfg(), deps)
+        await kernel.run_tick("telegram:12345")
+        state.close()
+
+        self.assertEqual(sent, ["NAVI 夺冠了"])
+
+    async def test_skip_does_not_send(self) -> None:
+        from initiative.proactive_state import ProactiveStateStore
+
+        sent: list[str] = []
+
+        async def send_fn(message: str) -> bool:
+            sent.append(message)
+            return True
+
+        state = ProactiveStateStore(self.tmp.path / "proactive.db")
+        provider = self._make_provider([
+            {"id": "1", "name": "finish_turn",
+             "input": {"decision": "skip", "reason": "no_content"}},
+        ])
+        deps = ProactiveEngineDeps(
+            llm_provider=provider,
+            state_store=state,
+            send_fn=send_fn,
+        )
+        kernel, _ = build_proactive_engine(_cfg(), deps)
+        await kernel.run_tick("telegram:12345")
+        state.close()
+        self.assertEqual(sent, [])
+
+    async def test_no_llm_judge_absent(self) -> None:
+        """llm_provider 缺席 → judge 阶段无模块，链路仍跑通。"""
+        kernel, _ = build_proactive_engine(_cfg())
+        slots_with_modules = {
+            phase for phase, mods in
+            kernel._runner.all_slots().items() if mods
+        }
+        self.assertNotIn("proactive.judge", slots_with_modules)
+        self.assertNotIn("proactive.deliver", slots_with_modules)
+        self.assertIn("proactive.resolve", slots_with_modules)
+        score = await kernel.run_tick("telegram:12345")
+        self.assertIsNone(score)
 
 
 class LifecycleTest(unittest.IsolatedAsyncioTestCase):
