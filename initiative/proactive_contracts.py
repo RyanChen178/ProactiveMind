@@ -10,9 +10,6 @@
   - looks_like_time_key：识别时间相关 key
   - resolve_tz：字符串 → tzinfo 解析（zoneinfo）
   - format_local_time：ISO 时间转本地时区字符串
-
-ProactiveMind 命名（initiative/proactive_contracts.py）独立，
-机制与文件归一化策略同构。
 """
 
 from __future__ import annotations

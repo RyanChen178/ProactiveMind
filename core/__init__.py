@@ -1,6 +1,6 @@
 """ProactiveMind 核心基础设施模块。
 
-对齐 akashic-agent core/：放置通用、可被多个上层模块复用的工具。
+放置通用、可被多个上层模块复用的工具：网络重试退避、结构化诊断日志。
 """
 
 from core.network import (

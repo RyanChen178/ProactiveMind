@@ -20,8 +20,6 @@
   - ProactivePhaseRunner.run(frame)：按阶段顺序把 frame 依次
     传入各模块的 run(frame)，模块返回（可能修改过的）frame
   - inspect()：每个非空 phase 输出执行顺序 + 依赖树文本
-
-排序与树渲染为独立实现。
 """
 
 from __future__ import annotations
@@ -206,10 +204,16 @@ class ProactivePhaseRunner:
         }
 
     async def run(self, frame: ProactiveFrame) -> ProactiveFrame:
-        """按阶段顺序链式执行所有模块；模块返回的 frame 继续传递。"""
+        """按阶段顺序链式执行所有模块；模块返回的 frame 继续传递。
+
+        任一模块把 frame.halted 置位后，剩余模块全部跳过。
+        """
         for phase in PROACTIVE_PHASES:
             for module in self._modules_by_phase[phase]:
                 frame = await module.run(frame)  # type: ignore[attr-defined]
+                if frame.halted:
+                    logger.debug("[phases] 本轮已终止于 %s", phase)
+                    return frame
         return frame
 
     def inspect(self) -> str:

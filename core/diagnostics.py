@@ -1,6 +1,6 @@
 """结构化诊断日志 —— JSON 格式输出 + trace_id 关联 + 上下文传播。
 
-对齐 akashic-agent core/common/diagnostic_log 的核心能力：
+核心能力：
   - JSONFormatter：每条日志输出一个 JSON 对象，字段可枚举
   - TraceContext：contextvars 实现的 trace_id / span_id 传播
   - bind_context() / clear_context()：临时绑定字段
