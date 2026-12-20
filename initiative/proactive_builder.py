@@ -84,6 +84,9 @@ class ProactiveEngineDeps:
     state_store: Any = None
     # 异步发送函数 async (message: str) -> bool
     send_fn: Callable[[str], Awaitable[bool]] | None = None
+    # 发送前把主动消息记进会话：
+    # async (message: str, evidence_item_ids: list[str]) -> None
+    persist_proactive_fn: Callable[[str, list[str]], Awaitable[None]] | None = None
     deduper: Any = None
     recent_proactive_fn: Callable[[], list] = lambda: []
     # 被动忙判定：(session_key) -> bool，被动对话进行中时为 True
@@ -195,7 +198,10 @@ def build_proactive_engine(
             send_fn=deps.send_fn,
             state_store=deps.state_store,
             recent_proactive_fn=deps.recent_proactive_fn,
-        ), audit=audit))
+        ), audit=audit,
+            before_send_fn=_persist_hook(deps),
+            on_sent_fn=_on_sent_hook(deps, session_key),
+        ))
 
     # ── schedule 阶段：恒装配 ──────────────────────────────────────
     scheduler = ProactiveScheduler(
@@ -241,6 +247,37 @@ def _last_user_at(presence: Any, session_key: str) -> datetime | None:
     except Exception as exc:
         logger.warning("[builder] 心跳读取失败: %s", exc)
         return None
+
+
+def _persist_hook(
+    deps: ProactiveEngineDeps,
+) -> Callable[[Any], Awaitable[None]] | None:
+    """发送前把主动消息记进会话（未提供持久化函数时不挂钩）。"""
+    persist = deps.persist_proactive_fn
+    if persist is None:
+        return None
+
+    async def before_send(ctx: Any) -> None:
+        await persist(ctx.final_message, list(ctx.cited_item_ids))
+
+    return before_send
+
+
+def _on_sent_hook(
+    deps: ProactiveEngineDeps, session_key: str
+) -> Callable[[Any], Awaitable[None]] | None:
+    """发送成功后记一次主动推送心跳。"""
+    recorder = (
+        getattr(deps.presence, "record_proactive", None)
+        if deps.presence is not None else None
+    )
+    if recorder is None:
+        return None
+
+    async def on_sent(ctx: Any) -> None:
+        recorder(session_key=session_key)
+
+    return on_sent
 
 
 def _delivery_dup_fn(

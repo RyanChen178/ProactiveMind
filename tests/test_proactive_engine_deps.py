@@ -109,15 +109,20 @@ class RecentChatTest(unittest.IsolatedAsyncioTestCase):
     async def test_tail_n_messages(self) -> None:
         store = MagicMock()
         store.get_or_create_active_session = MagicMock(return_value="s1")
-        store.load_messages = MagicMock(
-            return_value=[{"role": "user", "content": f"m{i}"}
-                          for i in range(30)]
+        store.recent_message_flags = MagicMock(
+            return_value=[
+                {"role": "user", "content": f"m{i}", "proactive": i % 5 == 0}
+                for i in range(25, 30)
+            ]
         )
         fn = build_recent_chat_fn(store)
         tail = await fn(n=5)
         self.assertEqual(len(tail), 5)
         self.assertEqual(tail[-1]["content"], "m29")
         self.assertEqual(tail[0]["content"], "m25")
+        # 主动推送标记随消息带出（旧 → 新）
+        self.assertEqual([m["proactive"] for m in tail], [True, False, False, False, False])
+        store.recent_message_flags.assert_called_once_with("s1", 5)
 
     async def test_error_degrades(self) -> None:
         store = MagicMock()

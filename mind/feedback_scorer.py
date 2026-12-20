@@ -1,94 +1,109 @@
-"""主动推送反馈评分 —— 引用归一化与分类打标。
+"""主动推送反馈评分 —— 用户对近期主动推送的跟进程度判定。
 
-设计思想：
+机制：
 
-  1. 文本清洗：合并空白、截断到 max_chars
-  2. 引用归一化：去掉 Markdown 标记 / 控制字符 / 统一大小写
-     用于文本相似度比对的引用匹配
-  3. 解析主动推送消息：识别系统注入的标记"被回复消息 X：【你当前新消息】"
-     拆分出 referenced_text 与 current_text
-  4. 主动消息识别：通过消息 metadata 中的 proactive 字段
-  5. 反馈分类：基于引用文本相似度判定 feedback_type
-     - explicit_quote：用户原样引用了推送消息
-     - topic_follow：用户继续了推送主题但换措辞
-     - no_topic_follow：用户切到了别的话题
-     - neutral：无法判定
-  6. 置信度：high / medium / low，按匹配相似度分级
+  1. 候选：本轮用户消息之前的近期主动推送（助手消息且带
+     proactive 标记），按时间倒序，最多 CANDIDATE_LIMIT 条
+  2. 显式引用：用户消息形如"被回复消息 X：【你当前新消息】 Y"时，
+     归一化后的 X（不少于 MIN_QUOTE_CHARS 字）是某条候选正文的子串
+     → explicit_quote / gold，pa = pua = 1.0
+  3. 否则只看最近一条候选，做向量比对：
+     P  = 推送正文
+     A  = 助手本轮回复
+     UA = 用户当前消息 + 助手本轮回复
+     pa  = cos(P, A)
+     pua = cos(P, UA)
+     pua >= 0.62 → topic_follow / high    （pua_high）
+     pua >= 0.54 → topic_follow / medium  （pua_medium）
+     其余         → no_topic_follow / low （pua_low）
+  4. 向量由注入的 embed_batch(texts) 异步提供；没有配置向量服务时
+     用 local_embed_batch（本地词袋向量）兜底
+  5. lag_seconds：推送发出到用户回复之间的秒数
 
 """
 
 from __future__ import annotations
 
-import json
+import asyncio
+import math
 import re
 from dataclasses import dataclass
-from typing import Sequence
+from datetime import datetime
+from typing import Any, Awaitable, Callable, Sequence
+
+from mind.vector_store import tokenize
 
 # 用户消息中由系统注入的标记，用于拆分"被回复内容"与"当前内容"
 QUOTE_MARKER = "【你当前新消息】"
 QUOTE_PREFIX = "被回复消息"
 
-# 主动推送消息 metadata 字段
-_PROACTIVE_KEYS = ("proactive", "is_proactive")
+# 一轮最多回看的主动推送条数
+CANDIDATE_LIMIT = 8
+# 引用原文至少要有这么长才认作显式引用
+MIN_QUOTE_CHARS = 12
+# 跟进程度分级阈值（pua 余弦）
+PUA_HIGH_THRESHOLD = 0.62
+PUA_MEDIUM_THRESHOLD = 0.54
+
+EmbedBatch = Callable[[list[str]], Awaitable[list[list[float]]]]
+
+
+@dataclass(frozen=True)
+class MessageRow:
+    """会话库里的一条消息。"""
+
+    message_id: str
+    position: int
+    role: str
+    content: str
+    extra: str | None
+    created_at: str
+
 
 @dataclass(frozen=True)
 class QuoteParts:
-    """从主动推送消息中拆分出的引用片段。"""
+    """用户消息拆出的引用片段与当前内容。"""
 
     quoted_text: str | None
     current_text: str
 
+
 @dataclass(frozen=True)
 class FeedbackScore:
-    """一条主动推送消息获得的反馈评分结果。"""
+    """一条主动推送获得的反馈评分。"""
 
-    feedback_type: str  # explicit_quote / topic_follow / no_topic_follow / neutral
-    confidence: str  # high / medium / low
-    pa_score: float  # 推送内容与用户响应的字面相似度 [0, 1]
-    pua_score: float  # 用户主动跳转度 [0, 1]（值越大表示越偏离）
-    matched_by: str  # exact / token / topic / none
-    candidate_count: int
+    proactive: MessageRow
+    pa_score: float  # 推送正文 ↔ 助手回复 的余弦
+    pua_score: float  # 推送正文 ↔ 用户消息 + 助手回复 的余弦
+    matched_by: str  # explicit_quote / recent_pua
+    feedback_type: str  # explicit_quote / topic_follow / no_topic_follow
+    confidence: str  # gold / high / medium / low
     reason: str
+    candidate_count: int
     lag_seconds: int | None
 
-# 分类阈值
-EXACT_MATCH_THRESHOLD = 0.85  # pa_score ≥ 此值视为 explicit_quote
-TOKEN_OVERLAP_HIGH = 0.5  # token 重叠率 ≥ 此值视为 topic_follow
-TOKEN_OVERLAP_MEDIUM = 0.25  # token 重叠率中等置信度
-SPLIT_TOKEN_RE = re.compile(r"[\w\u4e00-\u9fff]+", re.UNICODE)
 
-def clean_text(text: str, max_chars: int = 1200) -> str:
-    """合并空白、去除首尾空白、可选截断。"""
+def clean_text(text: str | None, max_chars: int = 1200) -> str:
+    """合并空白、去首尾空白、截断。"""
     if not text:
         return ""
-    collapsed = re.sub(r"\s+", " ", text).strip()
-    return collapsed[:max_chars]
+    return re.sub(r"\s+", " ", text).strip()[:max_chars]
 
-def normalize_quote_text(text: str, max_chars: int = 1200) -> str:
-    """规范化引用文本：剥离被回复消息包装 + 去 Markdown 标记 + 小写化 + 去标点。"""
-    parsed = parse_quote_parts(text)
-    base = parsed.quoted_text if parsed.quoted_text else parsed.current_text or text
-    cleaned = clean_text(base, max_chars=max_chars).lower()
+
+def normalize_quote_text(text: str | None, max_chars: int = 1200) -> str:
+    """引用比对用的归一化：清洗、小写、去 Markdown 标记。"""
+    cleaned = clean_text(text, max_chars=max_chars).lower()
     cleaned = re.sub(r"[*_`#>\[\]()]", "", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip()
 
-def tokenize(text: str) -> list[str]:
-    """简单分词：中文字符按单字，英文/数字按词，过滤长度 1 的英文。"""
-    if not text:
-        return []
-    lowered = text.lower()
-    # 英文/数字单词
-    tokens: list[str] = re.findall(r"[a-z0-9]+", lowered)
-    # 汉字逐字
-    tokens.extend(ch for ch in lowered if "一" <= ch <= "鿿")
-    return tokens
 
-def parse_quote_parts(content: str) -> QuoteParts:
-    """拆分系统注入的"被回复消息 X：【你当前新消息】 ..."格式。"""
-    if not content:
-        return QuoteParts(quoted_text=None, current_text="")
-    if QUOTE_MARKER not in content:
-        return QuoteParts(quoted_text=None, current_text=content.strip())
+def parse_quote_parts(content: str | None) -> QuoteParts:
+    """拆分"被回复消息 X：【你当前新消息】 Y"格式。
+
+    没有标记时整条消息都是当前内容。
+    """
+    if not content or QUOTE_MARKER not in content:
+        return QuoteParts(quoted_text=None, current_text=(content or "").strip())
 
     before, after = content.split(QUOTE_MARKER, 1)
     quoted = before
@@ -96,144 +111,171 @@ def parse_quote_parts(content: str) -> QuoteParts:
         quoted = quoted.split(QUOTE_PREFIX, 1)[1]
     if "：" in quoted:
         quoted = quoted.split("：", 1)[1]
-    quoted_text = clean_text(quoted, max_chars=300) or None
-    return QuoteParts(quoted_text=quoted_text, current_text=after.strip())
+    return QuoteParts(
+        quoted_text=clean_text(quoted, max_chars=300) or None,
+        current_text=after.strip(),
+    )
 
-def is_proactive_message(extra: dict | str | None) -> bool:
-    """判定一条消息是否由主动推送产生。"""
+
+def is_proactive(extra: str | dict | None) -> bool:
+    """一条消息是否由主动推送产生（元数据里的 proactive 标记）。"""
     if not extra:
         return False
     if isinstance(extra, dict):
-        for key in _PROACTIVE_KEYS:
-            if extra.get(key):
-                return True
-        return False
-    # 字符串格式容错
-    lowered = extra.lower()
-    return ("proactive" in lowered) and ("true" in lowered)
+        return bool(extra.get("proactive"))
+    import json
 
-def _char_overlap(a: str, b: str) -> float:
-    """两字符串的字面相似度（按较短字符串归一化）。
+    try:
+        payload = json.loads(extra)
+    except ValueError:
+        return "proactive" in extra and "true" in extra.lower()
+    return isinstance(payload, dict) and bool(payload.get("proactive"))
 
-    对短中文串采用 token 重叠率（中文单字 token 在长串里的命中比例），
-    比纯 LCS 更稳健——不受字符匹配噪音影响。
-    """
-    if not a or not b:
-        return 0.0
-    if a == b:
-        return 1.0
-    short, long = (a, b) if len(a) <= len(b) else (b, a)
-    if not short or not long:
-        return 0.0
-    long_chars = set(long)
-    matched = sum(1 for ch in short if ch in long_chars)
-    return min(1.0, matched / len(short))
 
-def _token_overlap(a: str, b: str) -> float:
-    """两字符串 token 重叠率（intersection / min(|A|, |B|)）。"""
-    ta = set(tokenize(a))
-    tb = set(tokenize(b))
-    if not ta or not tb:
+def cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    """两个向量的余弦相似度（按较短维度对齐，任一为零向量返回 0）。"""
+    dot = sum(x * y for x, y in zip(a, b))
+    norm_a = math.sqrt(sum(x * x for x in a))
+    norm_b = math.sqrt(sum(x * x for x in b))
+    if norm_a == 0.0 or norm_b == 0.0:
         return 0.0
-    intersection = ta & tb
-    denom = min(len(ta), len(tb))
-    if denom <= 0:
-        return 0.0
-    return len(intersection) / denom
+    return dot / (norm_a * norm_b)
 
-def _compute_lag_seconds(proactive_ts: str | None, user_ts: str | None) -> int | None:
-    """计算用户响应与主动推送的时间间隔（秒）。"""
-    if not proactive_ts or not user_ts:
+
+def classify_pua(score: float) -> tuple[str, str, str]:
+    """pua 余弦 → (feedback_type, confidence, reason)。"""
+    if score >= PUA_HIGH_THRESHOLD:
+        return "topic_follow", "high", "pua_high"
+    if score >= PUA_MEDIUM_THRESHOLD:
+        return "topic_follow", "medium", "pua_medium"
+    return "no_topic_follow", "low", "pua_low"
+
+
+def lag_seconds_between(start: str | None, end: str | None) -> int | None:
+    """两条消息之间的秒数；时间无法解析返回 None。"""
+    if not start or not end:
         return None
     try:
-        from datetime import datetime
+        begin = datetime.fromisoformat(start)
+        finish = datetime.fromisoformat(end)
+    except ValueError:
+        return None
+    return int((finish - begin).total_seconds())
 
-        p = datetime.fromisoformat(proactive_ts)
-        u = datetime.fromisoformat(user_ts)
-        return max(0, int((u - p).total_seconds()))
-    except (ValueError, TypeError):
+
+def match_quoted(
+    candidates: Sequence[MessageRow], quoted_text: str | None
+) -> MessageRow | None:
+    """引用原文是哪条候选推送的子串（按候选顺序取第一条命中）。"""
+    if not quoted_text:
+        return None
+    needle = normalize_quote_text(quoted_text, max_chars=220)
+    if len(needle) < MIN_QUOTE_CHARS:
+        return None
+    for candidate in candidates:
+        haystack = normalize_quote_text(candidate.content, max_chars=3000)
+        if needle in haystack:
+            return candidate
+    return None
+
+
+async def score_followup(
+    *,
+    embed_batch: EmbedBatch,
+    user: MessageRow,
+    assistant: MessageRow,
+    candidates: Sequence[MessageRow],
+    allow_pua: bool = True,
+) -> FeedbackScore | None:
+    """给"用户对最近一次主动推送的跟进"打分。
+
+    没有候选推送（本轮之前没推过）返回 None。
+    """
+    if not candidates:
         return None
 
-def score_feedback(
-    proactive_content: str,
-    user_content: str,
-    candidates: Sequence[str] | None = None,
-    proactive_ts: str | None = None,
-    user_ts: str | None = None,
-) -> FeedbackScore:
-    """对一对主动推送消息 / 用户响应打分。
+    quote = parse_quote_parts(user.content)
+    quoted_match = match_quoted(candidates, quote.quoted_text)
+    if quoted_match is not None:
+        return FeedbackScore(
+            proactive=quoted_match,
+            pa_score=1.0,
+            pua_score=1.0,
+            matched_by="explicit_quote",
+            feedback_type="explicit_quote",
+            confidence="gold",
+            reason="explicit_quote",
+            candidate_count=len(candidates),
+            lag_seconds=lag_seconds_between(quoted_match.created_at, user.created_at),
+        )
+    if not allow_pua:
+        return None
 
-    candidates: 同时刻其它候选推送，用于精确匹配（防止内容相似导致的误判）
-
-    评分核心：
-      pa_score：推送内容与用户响应的 token 重叠率（按 token 集合 Jaccard）
-      matched_by：先查候选集精确命中（防止推送内容相似导致的误归因），
-                  再用主文本 token 重叠做分级（exact / token / topic / none）
-    """
-    candidates = list(candidates or [])
-    quoted = parse_quote_parts(user_content)
-    user_text = quoted.current_text or user_content
-
-    normalized_proactive = normalize_quote_text(proactive_content)
-    normalized_user = normalize_quote_text(user_text)
-
-    pa_score = _token_overlap(normalized_proactive, normalized_user)
-
-    # 在候选集中寻找与用户响应的字面匹配
-    matched_by = "none"
-    best_match_score = 0.0
-    for cand in candidates:
-        n = normalize_quote_text(cand)
-        score = _char_overlap(n, normalized_user)
-        if score > best_match_score:
-            best_match_score = score
-            if score >= EXACT_MATCH_THRESHOLD:
-                matched_by = "exact"
-
-    if matched_by == "none" and pa_score >= EXACT_MATCH_THRESHOLD:
-        matched_by = "exact"
-    elif matched_by == "none":
-        to = _token_overlap(normalized_proactive, normalized_user)
-        if to >= TOKEN_OVERLAP_HIGH:
-            matched_by = "token"
-        elif to >= TOKEN_OVERLAP_MEDIUM:
-            matched_by = "topic"
-
-    if matched_by == "exact":
-        feedback_type = "explicit_quote"
-        confidence = "high"
-        reason = "用户引用了原推送内容"
-    elif matched_by == "token":
-        feedback_type = "topic_follow"
-        confidence = "high"
-        reason = "用户响应与推送 token 重叠较高"
-    elif matched_by == "topic":
-        feedback_type = "topic_follow"
-        confidence = "medium"
-        reason = "用户响应与推送 token 重叠中等"
-    else:
-        feedback_type = "no_topic_follow"
-        confidence = "low"
-        reason = "用户响应与推送无明显重叠"
-
-    pua_score = max(0.0, min(1.0, 1.0 - pa_score))
+    # 没有显式引用：只跟最近的一条推送比
+    target = candidates[0]
+    p_text = clean_text(target.content)
+    a_text = clean_text(assistant.content)
+    ua_text = clean_text(f"{quote.current_text}\n\n{assistant.content}")
+    vectors = await embed_batch([p_text, a_text, ua_text])
+    pa_score = cosine(vectors[0], vectors[1])
+    pua_score = cosine(vectors[0], vectors[2])
+    feedback_type, confidence, reason = classify_pua(pua_score)
     return FeedbackScore(
+        proactive=target,
+        pa_score=pa_score,
+        pua_score=pua_score,
+        matched_by="recent_pua",
         feedback_type=feedback_type,
         confidence=confidence,
-        pa_score=round(pa_score, 4),
-        pua_score=round(pua_score, 4),
-        matched_by=matched_by,
-        candidate_count=len(candidates),
         reason=reason,
-        lag_seconds=_compute_lag_seconds(proactive_ts, user_ts),
+        candidate_count=len(candidates),
+        lag_seconds=lag_seconds_between(target.created_at, user.created_at),
     )
 
-def feedback_score_from_event(event: dict) -> FeedbackScore:
-    """从 MindLoop 事件数据 dict 中提取字段并评分（适配 EventHub 事件）。"""
-    return score_feedback(
-        proactive_content=event.get("proactive_content", ""),
-        user_content=event.get("user_content", ""),
-        candidates=event.get("candidates") or [],
-        proactive_ts=event.get("proactive_ts"),
-        user_ts=event.get("user_ts"),
-    )
+
+# ── 向量来源 ───────────────────────────────────────────────────────────────
+
+def _local_tokens(text: str) -> list[str]:
+    """本地词袋特征：英文单词 + 中文单字 + 中文相邻双字。"""
+    tokens = list(tokenize(text))
+    chars = [ch for ch in text if "\u4e00" <= ch <= "\u9fff"]
+    tokens.extend(first + second for first, second in zip(chars, chars[1:]))
+    return tokens
+
+
+async def local_embed_batch(texts: list[str]) -> list[list[float]]:
+    """不依赖外部服务的本地向量：批内词表的词频向量（L2 归一化）。
+
+    只能捕捉字面重叠；配置了向量服务后应改用语义向量。
+    """
+    token_lists = [_local_tokens(text) for text in texts]
+    vocabulary = sorted({token for tokens in token_lists for token in tokens})
+    index = {token: i for i, token in enumerate(vocabulary)}
+    vectors: list[list[float]] = []
+    for tokens in token_lists:
+        vector = [0.0] * len(vocabulary)
+        for token in tokens:
+            vector[index[token]] += 1.0
+        norm = math.sqrt(sum(value * value for value in vector))
+        if norm > 0.0:
+            vector = [value / norm for value in vector]
+        vectors.append(vector)
+    return vectors
+
+
+def embed_batch_for(backend: Any) -> EmbedBatch:
+    """把向量后端适配成 embed_batch。
+
+    异步后端（带 _embed_async）直接调用；同步后端丢进线程池执行。
+    """
+    async_embed = getattr(backend, "_embed_async", None)
+
+    async def embed_batch(texts: list[str]) -> list[list[float]]:
+        if async_embed is not None:
+            return await async_embed(texts)
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            None, lambda: [list(v) for v in backend.embed_corpus(list(texts))]
+        )
+
+    return embed_batch

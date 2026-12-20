@@ -107,6 +107,9 @@ class MindLoop:
         self._optimizer = MemoryOptimizer(config.workspace)
         self._optimizer_loop = MemoryOptimizerLoop(self._optimizer, interval_seconds=interval)
         self._optimizer_task: asyncio.Task | None = None
+        # 反馈回路：对话提交后给上一条主动推送做跟进评分
+        self._feedback_loop: "FeedbackLoop | None" = None
+        self._feedback_task: asyncio.Task | None = None
 
         # 语义记忆：本地 TF-IDF backend + SQLite 向量缓存，挂到 MemoryStore
         from mind.embeddings import EmbeddingStore, LocalTFIDFBackend
@@ -144,6 +147,34 @@ class MindLoop:
             self._optimizer_loop.run(), name="memory-optimizer-loop"
         )
         return self._optimizer_task
+
+    def start_feedback_loop(self) -> asyncio.Task:
+        """启动反馈回路（对话提交 → 跟进评分 → 落库 → 情绪更新，幂等）。
+
+        监听总线上的 TurnCompleted 事件。主动推送须先记进会话
+        （带 proactive 标记），其后的用户回复才会被归因评分。
+        """
+        if self._feedback_task is not None and not self._feedback_task.done():
+            return self._feedback_task
+        if self._feedback_loop is None:
+            from initiative.proactive_feedback_module import FeedbackLoop
+
+            workspace = self._config.workspace
+            self._feedback_loop = FeedbackLoop(
+                session_store=self._session_store,
+                feedback_db_path=workspace / "feedback" / "feedback.db",
+                emotion_db_path=workspace / "emotion" / "emotion.db",
+                bus=self._bus,
+            )
+        self._feedback_task = asyncio.create_task(
+            self._feedback_loop.run(), name="feedback-loop"
+        )
+        return self._feedback_task
+
+    @property
+    def feedback_loop(self) -> "FeedbackLoop | None":
+        """反馈回路实例（未启动时为 None）。"""
+        return self._feedback_loop
 
     async def run_optimizer_now(self) -> int:
         """立即执行一轮归档，返回归档条数。"""
@@ -674,6 +705,13 @@ class MindLoop:
     async def aclose(self) -> None:
         try:
             await self._bus.drain()
+            if self._feedback_task is not None and not self._feedback_task.done():
+                await self._feedback_loop.flush()
+                self._feedback_task.cancel()
+                try:
+                    await self._feedback_task
+                except (asyncio.CancelledError, Exception):
+                    pass
             if self._extension_manager is not None:
                 await self._extension_manager.unload_all()
             if self._mcp_registry is not None:

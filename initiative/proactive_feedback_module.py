@@ -1,108 +1,215 @@
-"""主动推送反馈接线 —— 跨 tick 记录 + 统计快照接入管线。
+"""主动推送反馈接线 —— 跟进评分回路 + 统计快照接入管线。
 
-设计思想：
+反馈发生在推送之后的下一次用户回复，因此跨 tick，拆成两块：
 
-  - 反馈发生在推送之后的下一次用户回复（跨 tick 时序），
-    因此分两个组件：
-      1. FeedbackRecorder —— 渠道层调用：
-         用户回复到达时，与近期推送做引用/主题比对评分，
-         结果落 feedback 库（insert_feedback），
-         供 VAD 情绪与策略追踪消费
-      2. FeedbackStatsModule —— 管线 prompt 阶段：
-         每轮把近期反馈统计快照（engagement/deflection 率 +
-         最近事件摘要 + 各类型计数）写进 frame.slots，
-         供提示词组装与 judge 参考
-  - FeedbackRecorder.record()：
-      score_feedback(user_text, recent_proactive) →
-      FeedbackEvent → insert_feedback → 返回评分结果
-      （近期无推送 → 返回 None 不落库）
-  - 统计模块读 FeedbackReporter.summary()，
-    库不可用 → 静默跳过不阻断
+  1. FeedbackLoop —— 挂在对话循环的事件总线上：
+       TurnCompleted（对话提交）
+         → 入队（有界，满了丢弃并告警，不拖慢总线）
+         → 后台 worker 逐条处理：
+             a. 从会话库找到本轮持久化的 user / assistant 两行
+             b. 取 user 之前的近期主动推送作为候选；没有候选 → 不评分
+             c. score_followup：显式引用 → gold；否则向量余弦分级；
+                评分异常 → 落一条 unscored（reason=scoring_failed）
+             d. insert_feedback 落库
+             e. 总线 fanout FeedbackRecorded(event_id, feedback)
+       FeedbackRecorded
+         → 情绪状态 apply_feedback（source_event_id = "feedback:{event_id}"）
+  2. FeedbackStatsModule —— 管线 prompt 阶段：每轮把反馈统计快照
+     （engagement / deflection 率 + 最近事件 + 各类型计数）写进
+     frame.slots
 
-复用 mind/feedback_scorer（评分）、mind/feedback_db（落库）、
-mind/feedback_stats（聚合）。
+复用 mind.feedback_scorer（评分）、mind.feedback_db（落库）、
+mind.feedback_stats（聚合）、mind.emotion_state（情绪更新）。
 
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
+from events import Event, TurnCompleted
 from initiative.proactive_frame import ProactiveFrame
+from mind.emotion_state import apply_feedback, open_db as open_emotion_db
 from mind.feedback_db import FeedbackEvent, insert_feedback, open_db
-from mind.feedback_scorer import FeedbackScore, score_feedback
+from mind.feedback_scorer import (
+    CANDIDATE_LIMIT,
+    EmbedBatch,
+    local_embed_batch,
+    score_followup,
+)
 from mind.feedback_stats import FeedbackReporter
 
 logger = logging.getLogger(__name__)
 
 SLOT_FEEDBACK_STATS = "proactive:feedback:stats"
 
-def _as_text(item: Any) -> str:
-    """推送条目（dict 或 str）→ 文本。"""
-    if isinstance(item, dict):
-        return str(item.get("content") or item.get("title") or "")
-    return str(item)
+EVENT_FEEDBACK_RECORDED = "feedback_recorded"
 
-class FeedbackRecorder:
-    """跨 tick 反馈记录器：用户回复 → 评分 → 落库。"""
+# 待评分对话的入队上限：评分跟不上对话节奏时丢弃新来的
+_QUEUE_MAX = 100
 
-    def __init__(self, db_path: Path) -> None:
-        self._db_path = Path(db_path)
 
-    def record(
+@dataclass
+class FeedbackRecorded(Event):
+    """一条反馈已评分并落库。"""
+
+    type: str = EVENT_FEEDBACK_RECORDED
+    event_id: int = 0
+    feedback: Any = None  # FeedbackEvent
+
+
+class FeedbackLoop:
+    """对话提交 → 跟进评分 → 落库 → 广播 → 情绪更新。"""
+
+    def __init__(
         self,
         *,
-        session_key: str,
-        user_message_id: str,
-        assistant_message_id: str,
-        user_text: str,
-        assistant_text: str = "",
-        proactive_message_id: str | None = None,
-        recent_proactive: list[Any] | None = None,
-        lag_seconds: int | None = None,
-    ) -> FeedbackScore | None:
-        """评分一次用户回复对近期推送的反馈。
+        session_store: Any,
+        feedback_db_path: Path,
+        bus: Any,
+        emotion_db_path: Path | None = None,
+        embed_batch: EmbedBatch | None = None,
+    ) -> None:
+        self._sessions = session_store
+        self._db_path = Path(feedback_db_path)
+        self._emotion_db_path = (
+            Path(emotion_db_path) if emotion_db_path is not None else None
+        )
+        self._bus = bus
+        self._embed_batch = embed_batch or local_embed_batch
+        self._queue: asyncio.Queue[TurnCompleted] | None = None
+        self._bound = False
+        self.processed = 0
+        self.dropped = 0
 
-        归因对象取最近一条推送，其余推送作为比对候选集。
+    # ── 生命周期 ─────────────────────────────────────────────────
 
-        Returns:
-            评分结果；近期无推送（无法归因）返回 None 不落库。
-        """
-        recent = [_as_text(item) for item in (recent_proactive or [])]
-        recent = [t for t in recent if t]
-        if not recent:
+    def bind(self) -> None:
+        """注册总线 handler（幂等）。"""
+        if self._bound:
+            return
+        self._bus.on(TurnCompleted.type, self._on_turn_committed)
+        self._bus.on(EVENT_FEEDBACK_RECORDED, self._on_feedback_recorded)
+        self._bound = True
+
+    async def run(self) -> None:
+        """常驻 worker：作为后台任务运行，取消即停。"""
+        self.bind()
+        self._queue = asyncio.Queue(maxsize=_QUEUE_MAX)
+        while True:
+            event = await self._queue.get()
+            try:
+                await self.process_turn(event)
+            except Exception:
+                logger.exception("[feedback] 处理对话提交失败")
+            finally:
+                self._queue.task_done()
+
+    @property
+    def pending(self) -> int:
+        return self._queue.qsize() if self._queue is not None else 0
+
+    async def flush(self) -> None:
+        """等队列里已入队的对话全部评分完（关闭前调用）。"""
+        if self._queue is not None:
+            await self._queue.join()
+
+    async def _on_turn_committed(self, event: TurnCompleted) -> None:
+        """对话提交 → 入队（不在总线上做评分）。"""
+        queue = self._queue
+        if queue is None or not getattr(event, "user_input", ""):
+            return
+        try:
+            queue.put_nowait(event)
+        except asyncio.QueueFull:
+            self.dropped += 1
+            logger.warning(
+                "[feedback] 队列已满，丢弃 session=%s", event.session_id
+            )
+
+    # ── 评分主流程 ───────────────────────────────────────────────
+
+    async def process_turn(self, event: TurnCompleted) -> FeedbackEvent | None:
+        """处理一轮对话提交；返回写入的反馈事件（不评分时返回 None）。"""
+        user_text = str(getattr(event, "user_input", "") or "")
+        assistant_text = str(getattr(event, "assistant_reply", "") or "")
+        if not user_text or not assistant_text:
             return None
 
-        primary = recent[-1]
-        others = recent[:-1]
-        score = score_feedback(
-            primary,
-            user_text,
-            candidates=others,
+        turn = self._sessions.latest_turn_messages(
+            event.session_id,
+            user_content=user_text,
+            assistant_content=assistant_text,
         )
+        if turn is None:
+            return None
+        user, assistant = turn
+        candidates = self._sessions.recent_proactive_messages(
+            event.session_id,
+            before_sequence=user.position,
+            limit=CANDIDATE_LIMIT,
+        )
+
+        try:
+            scored = await score_followup(
+                embed_batch=self._embed_batch,
+                user=user,
+                assistant=assistant,
+                candidates=candidates,
+            )
+        except Exception as exc:
+            logger.warning("[feedback] 评分失败: %s", exc)
+            scored = None
+            if candidates:
+                await self._record(FeedbackEvent(
+                    session_key=event.session_id,
+                    user_message_id=user.message_id,
+                    assistant_message_id=assistant.message_id,
+                    proactive_message_id=candidates[0].message_id,
+                    feedback_type="unscored",
+                    confidence="low",
+                    pa_score=None,
+                    pua_score=None,
+                    lag_seconds=None,
+                    candidate_count=len(candidates),
+                    matched_by="recent_pua",
+                    reason="scoring_failed",
+                ))
+        if scored is None:
+            return None
+
+        feedback = FeedbackEvent(
+            session_key=event.session_id,
+            user_message_id=user.message_id,
+            assistant_message_id=assistant.message_id,
+            proactive_message_id=scored.proactive.message_id,
+            feedback_type=scored.feedback_type,
+            confidence=scored.confidence,
+            pa_score=scored.pa_score,
+            pua_score=scored.pua_score,
+            lag_seconds=scored.lag_seconds,
+            candidate_count=scored.candidate_count,
+            matched_by=scored.matched_by,
+            reason=scored.reason,
+        )
+        await self._record(feedback)
+        self.processed += 1
+        return feedback
+
+    async def _record(self, feedback: FeedbackEvent) -> int | None:
+        """落库并广播；落库失败返回 None。"""
+        event_id: int | None = None
         try:
             conn = open_db(self._db_path)
         except Exception as exc:
             logger.warning("[feedback] 反馈库打开失败: %s", exc)
-            return score  # 评分返回但落库失败不抛
-
+            return None
         try:
-            insert_feedback(conn, FeedbackEvent(
-                session_key=session_key,
-                user_message_id=user_message_id,
-                assistant_message_id=assistant_message_id,
-                proactive_message_id=proactive_message_id,
-                feedback_type=score.feedback_type,
-                confidence=score.confidence,
-                pa_score=score.pa_score,
-                pua_score=score.pua_score,
-                lag_seconds=lag_seconds,
-                candidate_count=score.candidate_count,
-                matched_by=score.matched_by,
-                reason=score.reason,
-            ))
+            event_id = insert_feedback(conn, feedback)
         except Exception as exc:
             logger.warning("[feedback] 反馈落库失败: %s", exc)
         finally:
@@ -110,7 +217,52 @@ class FeedbackRecorder:
                 conn.close()
             except Exception:
                 pass
-        return score
+        if event_id is not None:
+            await self._bus.fanout(
+                FeedbackRecorded(event_id=event_id, feedback=feedback)
+            )
+        return event_id
+
+    # ── 情绪联动 ─────────────────────────────────────────────────
+
+    async def _on_feedback_recorded(self, event: FeedbackRecorded) -> None:
+        """反馈落库 → 更新 VAD 情绪状态。"""
+        if self._emotion_db_path is None:
+            return
+        feedback = event.feedback
+        payload = {
+            "feedback_event_id": event.event_id,
+            "user_message_id": feedback.user_message_id,
+            "assistant_message_id": feedback.assistant_message_id,
+            "proactive_message_id": feedback.proactive_message_id,
+            "feedback_type": feedback.feedback_type,
+            "confidence": feedback.confidence,
+            "pua_score": feedback.pua_score,
+            "lag_seconds": feedback.lag_seconds,
+            "matched_by": feedback.matched_by,
+        }
+        try:
+            conn = open_emotion_db(self._emotion_db_path)
+        except Exception as exc:
+            logger.warning("[feedback] 情绪库打开失败: %s", exc)
+            return
+        try:
+            apply_feedback(
+                conn,
+                source_event_id=f"feedback:{event.event_id}",
+                session_key=feedback.session_key,
+                feedback_type=feedback.feedback_type,
+                confidence=feedback.confidence,
+                payload=payload,
+            )
+        except Exception as exc:
+            logger.warning("[feedback] 情绪更新失败: %s", exc)
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
 
 class FeedbackStatsModule:
     """prompt 阶段：近期反馈统计快照写进 frame.slots。"""
@@ -137,7 +289,7 @@ class FeedbackStatsModule:
         try:
             summary = reporter.summary()
             latest = reporter.session_summary(
-                _latest_session(summary.sessions)
+                _busiest_session(summary.sessions)
             ) if summary.sessions else {}
             return {
                 "total_events": summary.total_events,
@@ -154,6 +306,7 @@ class FeedbackStatsModule:
         finally:
             reporter.close()
 
-def _latest_session(sessions: dict[str, int]) -> str:
+
+def _busiest_session(sessions: dict[str, int]) -> str:
     """取事件数最多的会话键（快照聚焦主要会话）。"""
     return max(sessions, key=sessions.get) if sessions else ""

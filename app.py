@@ -57,8 +57,9 @@ async def _setup_mcp_quietly(agent: MindLoop) -> None:
 
 
 def _start_background(agent: MindLoop) -> None:
-    """启动 Agent 后台任务（PENDING.md 定时归档）。"""
+    """启动 Agent 后台任务（PENDING.md 定时归档 + 反馈回路）。"""
     agent.start_optimizer_loop()
+    agent.start_feedback_loop()
 
 
 async def chat_repl() -> None:
@@ -322,6 +323,16 @@ async def proactive_engine_entry() -> None:
         print(f"\n[proactive] >>> {message}\n", flush=True)
         return True
 
+    def _persist_proactive(message: str, evidence_item_ids: list[str]) -> None:
+        """发送前把主动消息记进当前会话（带主动标记与引用条目）。
+
+        之后的用户回复靠这个标记归因，形成反馈闭环。
+        """
+        session_id = session_store.get_or_create_active_session()
+        session_store.append_proactive_message(
+            session_id, message, evidence_item_ids=evidence_item_ids,
+        )
+
     deps = ProactiveEngineDeps(
         presence=presence,
         data_sources=DataSourceManager(),
@@ -331,6 +342,7 @@ async def proactive_engine_entry() -> None:
         tool_deps=build_agent_tool_deps(session_store=session_store),
         state_store=state_store,
         send_fn=_stdout_send,
+        persist_proactive_fn=_persist_proactive,
     )
     kernel, loop = build_proactive_engine(engine_cfg, deps)
 

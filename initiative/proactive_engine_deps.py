@@ -73,7 +73,7 @@ def build_memory_recall(memory: Any) -> Callable | None:
 
 
 def build_recent_chat_fn(session_store: Any) -> Callable | None:
-    """最近会话消息适配：active session 的尾部 n 条。"""
+    """最近会话消息适配：active session 的尾部 n 条（带主动推送标记）。"""
     if session_store is None:
         return None
 
@@ -82,14 +82,14 @@ def build_recent_chat_fn(session_store: Any) -> Callable | None:
 
         def _load() -> list[dict]:
             session_id = session_store.get_or_create_active_session()
-            return list(session_store.load_messages(session_id))
+            return list(session_store.recent_message_flags(session_id, n))
 
         try:
             messages = await loop.run_in_executor(None, _load)
         except Exception as exc:
             logger.warning("[engine_deps] 会话读取失败: %s", exc)
             return []
-        return messages[-max(1, int(n)):]
+        return messages
 
     return recent_chat
 

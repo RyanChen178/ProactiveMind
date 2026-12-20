@@ -412,15 +412,25 @@ async def _tool_get_recent_chat(
     #   role=assistant 且非 proactive → 保留（被动回复代表用户发起的对话）
     #   role=assistant 且 proactive=True → 过滤（主动推送不能当成事实
     #       被循环引用；去重由独立的最近主动推送记录负责）
+    #   系统注入的上下文框架 → 过滤（不是用户原话）
     filtered = []
     for m in messages or []:
-        if m.get("context_frame"):
+        if is_context_frame(str(m.get("content") or "")):
             continue
         if m.get("role") == "user" or (
             m.get("role") == "assistant" and not m.get("proactive")
         ):
             filtered.append(m)
     return json.dumps(filtered, ensure_ascii=False)
+
+
+# 系统注入的上下文框架消息的起始标记
+_CONTEXT_FRAME_PREFIXES = ("<system-reminder", "[SYSTEM_CONTEXT_FRAME]")
+
+
+def is_context_frame(content: str) -> bool:
+    """是否为系统注入的上下文框架消息（非用户陈述）。"""
+    return content.lstrip().startswith(_CONTEXT_FRAME_PREFIXES)
 
 
 def _tool_mark_interesting(ctx: AgentTickContext, args: dict) -> str:

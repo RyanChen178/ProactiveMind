@@ -244,7 +244,8 @@ class RecentChatTest(unittest.IsolatedAsyncioTestCase):
                 {"role": "user", "content": "在忙吗"},
                 {"role": "assistant", "content": "被动回复", "proactive": False},
                 {"role": "assistant", "content": "主动推送", "proactive": True},
-                {"role": "assistant", "content": "注入框架", "context_frame": True},
+                {"role": "user", "content": "  <system-reminder>注入框架</system-reminder>"},
+                {"role": "user", "content": "[SYSTEM_CONTEXT_FRAME]旧格式框架"},
             ]
 
         result = await dispatch_agent_tool(
@@ -254,6 +255,7 @@ class RecentChatTest(unittest.IsolatedAsyncioTestCase):
         filtered = json.loads(result)
         self.assertEqual(len(filtered), 2)
         self.assertNotIn("主动推送", json.dumps(filtered, ensure_ascii=False))
+        self.assertNotIn("system-reminder", json.dumps(filtered, ensure_ascii=False))
 
     async def test_no_fn_returns_empty(self) -> None:
         result = await dispatch_agent_tool(

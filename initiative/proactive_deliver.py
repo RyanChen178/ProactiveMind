@@ -172,9 +172,10 @@ class ProactiveDeliverModule:
     """deliver 阶段的 phase 模块壳。
 
     发送结果写回 frame.slots，并给本轮 tick 收尾：
+      - before_send_fn：发送前回调（把主动消息记进会话等）
       - 仅作背景的发送（回退窗口开启且未引用任何条目）记入频控流水
       - on_sent_fn / on_failed_fn：发送成功 / 失败后的回调
-        （数据源确认等副作用由调用方注入）
+        （心跳、数据源确认等副作用由调用方注入）
       - 审计收尾（终止动作 / 投递状态 / 插件效应）
     """
 
@@ -186,11 +187,13 @@ class ProactiveDeliverModule:
         deliverer: ProactiveDeliverer,
         *,
         audit: Any = None,
+        before_send_fn: Callable[[Any], Awaitable[None]] | None = None,
         on_sent_fn: Callable[[Any], Awaitable[None]] | None = None,
         on_failed_fn: Callable[[Any], Awaitable[None]] | None = None,
     ) -> None:
         self._deliverer = deliverer
         self._audit = audit
+        self._before_send_fn = before_send_fn
         self._on_sent_fn = on_sent_fn
         self._on_failed_fn = on_failed_fn
 
@@ -206,6 +209,9 @@ class ProactiveDeliverModule:
         message = str(frame.slots.get(SLOT_DRAFT_MESSAGE) or "")
         message_id = str(frame.slots.get("message_id") or "")
         delivery_key = str(frame.slots.get("delivery_key") or "")
+
+        ctx = ensure_tick_context(frame)
+        await self._notify(self._before_send_fn, ctx)
         result = await self._deliverer.deliver(
             message, message_id=message_id, delivery_key=delivery_key,
         )
@@ -213,7 +219,6 @@ class ProactiveDeliverModule:
         frame.slots[SLOT_DELIVERY_STATUS] = result["status"]
         frame.slots[SLOT_DELIVERY_REASON] = result["reason"]
 
-        ctx = ensure_tick_context(frame)
         if result["delivered"]:
             self._mark_context_only(ctx)
             await self._notify(self._on_sent_fn, ctx)
@@ -236,12 +241,13 @@ class ProactiveDeliverModule:
 
     @staticmethod
     async def _notify(hook: Callable[[Any], Awaitable[None]] | None, ctx: Any) -> None:
+        """执行一个注入的回调；回调异常只告警，不影响投递流程。"""
         if hook is None:
             return
         try:
             await hook(ctx)
         except Exception as exc:
-            logger.warning("[deliver] 发送后回调失败: %s", exc)
+            logger.warning("[deliver] 投递回调失败: %s", exc)
 
     async def _finish(self, frame: ProactiveFrame, status: str) -> None:
         """本轮收尾：清正文缓存 + 审计落库。"""

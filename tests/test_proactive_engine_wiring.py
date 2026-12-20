@@ -147,7 +147,7 @@ class _EngineCase(unittest.IsolatedAsyncioTestCase):
         deps = ProactiveEngineDeps(
             presence=self.presence,
             state_store=self.state,
-            send_fn=self._send,
+            send_fn=extra.pop("send_fn", self._send),
             llm_provider=provider,
             gateway=gateway,
             rng=random.Random(7),
@@ -455,6 +455,102 @@ class PresenceCompatTest(_EngineCase):
             self.presence.get_last_proactive_at("tg:1").astimezone(timezone.utc),
             now,
         )
+
+
+class DeliverySideEffectsTest(_EngineCase):
+    """发送前后：主动消息入会话（带标记）、记主动推送心跳。"""
+
+    def _sessions(self):
+        from mind.session_store import SessionStore
+
+        return SessionStore(self.workspace / "sessions.db")
+
+    async def test_reply_persists_proactive_message_and_presence(self) -> None:
+        sessions = self._sessions()
+        try:
+            sid = sessions.get_or_create_active_session()
+            persisted: list[tuple[str, list[str]]] = []
+
+            async def persist(message: str, evidence: list[str]) -> None:
+                persisted.append((message, list(evidence)))
+                sessions.append_proactive_message(
+                    sid, message, evidence_item_ids=evidence,
+                )
+
+            provider = _ScriptedProvider(REPLY_SCRIPT)
+            kernel, _ = self._build(
+                provider, self._gateway(contents=[CONTENT]),
+                persist_proactive_fn=persist,
+            )
+            await kernel.run_tick(SESSION)
+
+            self.assertEqual(persisted, [("NAVI 夺冠了", ["feed:c1"])])
+            pushes = sessions.recent_proactive_messages(
+                sid, before_sequence=999, limit=8,
+            )
+            self.assertEqual([p.content for p in pushes], ["NAVI 夺冠了"])
+            self.assertIn("feed:c1", pushes[0].extra)
+            # 会话历史仍是干净的 OpenAI 格式
+            self.assertEqual(
+                sessions.load_messages(sid),
+                [{"role": "assistant", "content": "NAVI 夺冠了"}],
+            )
+            # 主动推送心跳
+            self.assertIsNotNone(
+                self.presence.get_last_proactive_at(SESSION)
+            )
+        finally:
+            sessions.close()
+
+    async def test_skip_persists_nothing(self) -> None:
+        sessions = self._sessions()
+        try:
+            persisted: list[str] = []
+
+            async def persist(message: str, evidence: list[str]) -> None:
+                persisted.append(message)
+
+            provider = _ScriptedProvider(SKIP_SCRIPT)
+            kernel, _ = self._build(
+                provider, self._gateway(contents=[CONTENT]),
+                persist_proactive_fn=persist,
+            )
+            await kernel.run_tick(SESSION)
+            self.assertEqual(persisted, [])
+            self.assertIsNone(
+                self.presence.get_last_proactive_at(SESSION)
+            )
+        finally:
+            sessions.close()
+
+    async def test_persist_failure_does_not_block_send(self) -> None:
+        async def boom(message: str, evidence: list[str]) -> None:
+            raise RuntimeError("sessions.db locked")
+
+        provider = _ScriptedProvider(REPLY_SCRIPT)
+        kernel, _ = self._build(
+            provider, self._gateway(contents=[CONTENT]),
+            persist_proactive_fn=boom,
+        )
+        score = await kernel.run_tick(SESSION)
+        self.assertEqual(score, 0.0)
+        self.assertEqual(self.sent, ["NAVI 夺冠了"])
+
+    async def test_send_failure_records_no_presence(self) -> None:
+        async def failing_send(message: str) -> bool:
+            return False
+
+        provider = _ScriptedProvider(REPLY_SCRIPT)
+        kernel, _ = self._build(
+            provider, self._gateway(contents=[CONTENT]),
+            send_fn=failing_send,
+        )
+        await kernel.run_tick(SESSION)
+        self.assertIsNone(self.presence.get_last_proactive_at(SESSION))
+        runs = self.state.recent_tick_runs(SESSION)
+        self.assertEqual(runs[0]["delivery_status"], "failed")
+        # 发送失败不落投递指纹 → 冷却不计、查重不拦
+        self.assertEqual(self.state.count_deliveries_in_window(SESSION, 1), 0)
 
 
 if __name__ == "__main__":
