@@ -123,6 +123,10 @@ class ProactiveSourceModule:
         self._ack_fn = ack_fn
 
     async def run(self, frame: ProactiveFrame) -> ProactiveFrame:
+        # 网关已在 kernel 里预取过三路数据 → 不覆盖它的快照
+        if SLOT_ALERTS in frame.slots:
+            return frame
+
         fallback_open = bool(frame.slots.get(SLOT_FALLBACK_OPEN, False))
 
         alerts = await self._source.fetch_alerts()
@@ -140,16 +144,25 @@ class ProactiveSourceModule:
 
     @staticmethod
     def _to_meta(item: dict[str, Any]) -> dict[str, Any]:
-        """归一化 content 元数据（id / title / source / url）。"""
+        """归一化 content 元数据（复合 id / title / source / url）。
+
+        id 统一成 "{source}:{id}" 复合键，与裁决工具的 item_ids 对齐；
+        本身已是复合键或没有来源名时保持原样。
+        """
+        raw_id = str(
+            item.get("id")
+            or item.get("item_id")
+            or item.get("event_id")
+            or ""
+        )
+        source = str(item.get("source") or "")
+        compound_id = raw_id
+        if raw_id and source and ":" not in raw_id:
+            compound_id = f"{source}:{raw_id}"
         return {
-            "id": str(
-                item.get("id")
-                or item.get("item_id")
-                or item.get("event_id")
-                or ""
-            ),
+            "id": compound_id,
             "title": str(item.get("title") or item.get("content") or ""),
-            "source": str(item.get("source") or ""),
+            "source": source,
             "url": str(item.get("url") or ""),
         }
 

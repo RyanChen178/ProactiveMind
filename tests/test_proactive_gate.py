@@ -17,6 +17,8 @@ def _make_cfg(**overrides):
         "default_channel": "web",
         "agent_tick_delivery_cooldown_hours": 1,
         "agent_tick_context_prob": 0.0,
+        "context_only_daily_max": 1,
+        "context_only_min_interval_hours": 12,
     }
     base.update(overrides)
     return SimpleNamespace(**base)

@@ -272,5 +272,73 @@ class IntegrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(clock.sleeps, [7, 7])
 
 
+class KernelPathTest(unittest.IsolatedAsyncioTestCase):
+    """loop 通过 kernel 执行每一轮（初始槽位 + 网关预取在 kernel 里）。"""
+
+    class _Kernel:
+        def __init__(self, scores):
+            self.scores = list(scores)
+            self.keys: list[str] = []
+
+        async def run_tick(self, session_key: str):
+            self.keys.append(session_key)
+            score = self.scores.pop(0)
+            if isinstance(score, Exception):
+                raise score
+            return score
+
+    def _scheduler(self, seen: list):
+        def next_interval(score=None):
+            seen.append(score)
+            return 5
+
+        return SimpleNamespace(next_interval=next_interval)
+
+    async def test_loop_ticks_through_kernel(self) -> None:
+        seen: list = []
+        kernel = self._Kernel([0.5, None])
+        loop = ProactiveLoop(
+            scheduler=self._scheduler(seen), session_key="web:u1",
+            kernel=kernel, sleep_fn=_FakeClock().sleep, max_ticks=2,
+        )
+        await loop.run()
+        self.assertEqual(kernel.keys, ["web:u1", "web:u1"])
+        self.assertEqual(loop.tick_count, 2)
+        # 下一轮间隔按上一轮分数计算
+        self.assertEqual(seen, [None, 0.5])
+
+    async def test_requires_an_executor(self) -> None:
+        with self.assertRaises(ValueError):
+            ProactiveLoop(scheduler=self._scheduler([]))
+
+    async def test_kernel_preferred_over_runner(self) -> None:
+        calls: list[str] = []
+
+        class Runner:
+            async def run(self, frame):
+                calls.append("runner")
+                return frame
+
+        kernel = self._Kernel([None])
+        loop = ProactiveLoop(
+            scheduler=self._scheduler([]), kernel=kernel, runner=Runner(),
+            sleep_fn=_FakeClock().sleep, max_ticks=1,
+        )
+        await loop.run()
+        self.assertEqual(calls, [])
+
+    async def test_kernel_exception_does_not_kill_loop(self) -> None:
+        errors: list = []
+        kernel = self._Kernel([RuntimeError("db locked"), None])
+        loop = ProactiveLoop(
+            scheduler=self._scheduler([]), kernel=kernel,
+            sleep_fn=_FakeClock().sleep, max_ticks=2,
+            on_tick_error=errors.append,
+        )
+        await loop.run()
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(loop.tick_count, 1)  # 失败的一轮不计入
+
+
 if __name__ == "__main__":
     unittest.main()

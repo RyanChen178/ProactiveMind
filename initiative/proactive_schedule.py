@@ -25,6 +25,7 @@ import random
 from typing import Any, Callable
 
 from initiative.energy import compute_energy, d_energy, next_tick_from_score
+from initiative.presence import last_user_at_of
 from initiative.proactive_frame import ProactiveFrame
 
 logger = logging.getLogger(__name__)
@@ -71,7 +72,7 @@ class ProactiveScheduler:
 
         if base_score is None:
             session_key = self._target_session_key_fn()
-            last_user_at = self._presence.get_last_user_at(session_key)
+            last_user_at = last_user_at_of(self._presence, session_key)
             energy = compute_energy(last_user_at)
             weight = float(
                 getattr(self._cfg, "score_weight_energy", 0.40)
@@ -106,6 +107,8 @@ class ProactiveScheduleModule:
         base_score 不存在时由调度器从 presence 自行推导。
         """
         base_score = frame.slots.get(SLOT_BASE_SCORE)
+        if base_score is None and frame.output is not None:
+            base_score = frame.output.base_score
         interval = self._scheduler.next_interval(base_score)
         frame.slots[SLOT_NEXT_INTERVAL] = interval
         return frame

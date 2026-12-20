@@ -3,14 +3,13 @@
 设计思想：
 
   - 每轮 tick 一个 AgentTickContext 实例，贯穿 gate → source → prompt →
-    judge → deliver → resolve 全阶段
-  - 数据层字段由网关预取填充（mark_*_prefetched 三兄弟）
+    judge → resolve → deliver 全阶段，放在 frame.slots 的 tick_ctx 键下共享
+  - 数据层字段由取数阶段填充（mark_*_prefetched 三兄弟）
   - 裁决状态字段由 agent 工具循环逐步写入：
       interesting / discarded —— 内容分类结果（复合键集合）
       draft / final message  —— 推送草稿与最终内容
       terminal_action        —— reply / skip 终止开关
-  - steps_taken 记录工具调用步数，供裁决循环封顶
-
+  - steps_taken 记录工具调用步数，供裁决循环封顶与审计排序
 """
 
 from __future__ import annotations
@@ -18,11 +17,16 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from initiative.proactive_frame import ProactiveFrame
+
 
 def new_tick_id() -> str:
     """生成一个短随机 tick id。"""
     return uuid.uuid4().hex[:8]
+
 
 @dataclass
 class AgentTickContext:
@@ -77,3 +81,27 @@ class AgentTickContext:
         """记录本轮背景上下文预取结果。"""
         self.fetched_context = context_rows
         self.context_fetched = True
+
+
+# frame.slots 中存放本轮共享上下文的键
+SLOT_TICK_CTX = "tick_ctx"
+
+
+def ensure_tick_context(frame: Any) -> AgentTickContext:
+    """取本轮共享的 tick 上下文；尚未创建时建一个放进 frame.slots。
+
+    准入模块通常已先建好（带本轮开始时间与回退开关）；
+    单独使用下游模块时在这里兜底创建。
+    """
+    ctx = frame.slots.get(SLOT_TICK_CTX)
+    if isinstance(ctx, AgentTickContext):
+        return ctx
+    ctx = AgentTickContext(
+        session_key=str(frame.input.session_key),
+        now_utc=frame.input.started_at,
+    )
+    ctx.context_as_fallback_open = bool(
+        frame.slots.get("context_as_fallback_open", False)
+    )
+    frame.slots[SLOT_TICK_CTX] = ctx
+    return ctx

@@ -10,10 +10,9 @@
   - slots 在管线模块之间像 scratch memory 一样共享，
     各模块按约定 key 读 / 写
   - frozen=True 保证 input 在 tick 内不被意外改写
+  - halted=True 表示本轮提前终止（如准入被拦）：
+    管线跳过剩余全部模块，直接进入下一轮排程
   - new_frame() 工厂封装 started_at 取值
-
-ProactiveMind 命名与文件名路径独立（路径 /proactive_frame.py），
-路径与 dataclass 一致，机制同构。
 """
 
 from __future__ import annotations
@@ -46,6 +45,13 @@ class ProactiveFrame:
     input: ProactiveTickInput
     slots: dict[str, Any] = field(default_factory=_empty_slots)
     output: ProactiveTickResult | None = None
+    # 提前终止标记：置位后管线不再执行剩余模块
+    halted: bool = False
+
+    def halt(self) -> ProactiveFrame:
+        """标记本轮提前终止，并写入本轮分数。"""
+        self.halted = True
+        return self
 
 def new_frame(
     session_key: str,

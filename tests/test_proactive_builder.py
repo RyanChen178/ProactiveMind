@@ -31,6 +31,19 @@ def _cfg(**overrides):
         "tick_interval_s1": 2400,
         "tick_jitter": 0.0,
         "score_weight_energy": 0.40,
+        # 准入 / 频控参数：测试里让频控恒通过
+        "agent_tick_delivery_cooldown_hours": 1,
+        "agent_tick_context_prob": 0.0,
+        "context_only_daily_max": 1,
+        "context_only_min_interval_hours": 12,
+        "anyaction_daily_max_actions": 24,
+        "anyaction_min_interval_seconds": 0,
+        "anyaction_probability_min": 1.0,
+        "anyaction_probability_max": 1.0,
+        "judge_send_threshold": 0.60,
+        "agent_tick_max_steps": 35,
+        "delivery_dedupe_hours": 24,
+        "message_dedupe_enabled": True,
     }
     base.update(overrides)
     return SimpleNamespace(**base)

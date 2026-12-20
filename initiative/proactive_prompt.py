@@ -37,6 +37,8 @@ logger = logging.getLogger(__name__)
 
 SLOT_PROMPT_SYSTEM = "prompt:system"
 SLOT_PROMPT_CONTEXT = "prompt:context"
+# 插件状态区块的槽位前缀（system_bottom:*）
+SLOT_PLUGIN_SECTION_PREFIX = "proactive:prompt:system_bottom:"
 
 WORKSPACE_CONTEXT_LIMIT = 3000
 CONTEXT_JSON_LIMIT = 900
@@ -249,7 +251,12 @@ class ProactivePromptBuilder:
         )
 
 class ProactivePromptModule:
-    """prompt 阶段的 phase 模块壳：把组装结果写进 frame.slots。"""
+    """prompt 阶段的 phase 模块壳：把组装结果写进 frame.slots。
+
+    必须排在 prompt 阶段其它模块之后：情绪 / 反馈 / 扩展等模块
+    先把状态区块写进 proactive:prompt:system_bottom:* 槽位，
+    这里统一汇总后拼进系统提示词。
+    """
 
     slot = "prompt"
     phase = "proactive.prompt"
@@ -264,9 +271,9 @@ class ProactivePromptModule:
         self._plugin_sections_fn = plugin_sections_fn
 
     async def run(self, frame: ProactiveFrame) -> ProactiveFrame:
-        plugin_sections = (
-            self._plugin_sections_fn() if self._plugin_sections_fn else None
-        )
+        plugin_sections = self.collect_plugin_sections(frame.slots)
+        if self._plugin_sections_fn is not None:
+            plugin_sections.extend(self._plugin_sections_fn())
         frame.slots[SLOT_PROMPT_SYSTEM] = self._builder.build_system_prompt(
             plugin_sections
         )
@@ -286,3 +293,13 @@ class ProactivePromptModule:
             tick_state, data
         )
         return frame
+
+    @staticmethod
+    def collect_plugin_sections(slots: dict[str, Any]) -> list[str]:
+        """汇总本阶段先行模块写入的状态区块（键名排序，空段跳过）。"""
+        return [
+            str(slots[key])
+            for key in sorted(slots)
+            if key.startswith(SLOT_PLUGIN_SECTION_PREFIX)
+            and str(slots[key]).strip()
+        ]

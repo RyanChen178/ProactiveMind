@@ -259,26 +259,40 @@ AGENT_TOOL_SCHEMAS: list[dict] = [
 
 # ── 复合键集合计算 ─────────────────────────────────────────────────────────
 
+_ID_FIELDS = ("event_id", "id", "item_id")
+
+
+def compound_keys(rows: Any) -> set[str]:
+    """把含 ack_server / event_id 的行集合转成复合键集合。
+
+    ack_server 缺席时退回 source；id 依次取 event_id / id / item_id。
+    """
+    keys: set[str] = set()
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        server = str(row.get("ack_server") or row.get("source") or "").strip()
+        item_id = ""
+        for name in _ID_FIELDS:
+            if str(row.get(name) or "").strip():
+                item_id = str(row[name]).strip()
+                break
+        if server and item_id:
+            keys.add(f"{server}:{item_id}")
+    return keys
+
+
 def valid_content_ids(ctx: AgentTickContext) -> set[str]:
     """本轮真实存在的内容复合键集合；content=0 时为空集。"""
     if ctx.content_store:
         return set(ctx.content_store.keys())
     # 正文缓存为空时退回元数据（预取失败但 meta 存在的情况）
-    return {
-        f"{e['ack_server']}:{e['event_id']}"
-        for e in ctx.fetched_contents
-        if e.get("ack_server") and e.get("event_id")
-    }
+    return compound_keys(ctx.fetched_contents)
 
 
 def valid_evidence_ids(ctx: AgentTickContext) -> set[str]:
     """可作 evidence 引用的 id：内容 + 告警。"""
-    alert_ids = {
-        f"{e['ack_server']}:{e.get('event_id') or e.get('id', '')}"
-        for e in ctx.fetched_alerts
-        if e.get("ack_server") and (e.get("event_id") or e.get("id"))
-    }
-    return valid_content_ids(ctx) | alert_ids
+    return valid_content_ids(ctx) | compound_keys(ctx.fetched_alerts)
 
 
 def _parse_evidence(ctx: AgentTickContext, evidence_raw: object) -> list[str]:

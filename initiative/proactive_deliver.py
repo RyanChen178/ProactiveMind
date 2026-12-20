@@ -29,6 +29,7 @@ from typing import Any, Awaitable, Callable
 
 from initiative.proactive_frame import ProactiveFrame
 from initiative.proactive_state import DeliveryRecord
+from initiative.proactive_tick_context import ensure_tick_context
 
 logger = logging.getLogger(__name__)
 
@@ -59,15 +60,27 @@ class ProactiveDeliverer:
         self._deduper = deduper
         self._recent_proactive_fn = recent_proactive_fn
 
+    @property
+    def session_key(self) -> str:
+        return self._session_key
+
+    @property
+    def state_store(self) -> Any:
+        return self._state_store
+
     async def deliver(
         self,
         message: str,
         *,
         message_id: str = "",
+        delivery_key: str = "",
         payload_kind: str | None = None,
         now=None,
     ) -> dict[str, Any]:
         """执行 send 路径的投递流水线。
+
+        delivery_key 是 resolve 阶段算出的投递指纹：给出时按指纹落库，
+        供投递级查重窗口命中；同指纹再次发送会刷新时间。
 
         Returns:
             {"delivered": bool, "status": str, "reason": str}
@@ -120,19 +133,23 @@ class ProactiveDeliverer:
                 "reason": "send failed",
             }
 
-        # 3. 落库（发送成功才记录，供 cooldown 与去重查询）
+        # 3. 落库（发送成功才记录，供冷却与去重查询）
         if self._state_store is not None:
             try:
                 from datetime import datetime, timezone
 
                 now_dt = now or datetime.now(timezone.utc)
-                self._state_store.record_delivery(DeliveryRecord(
-                    session_key=self._session_key,
-                    message_id=message_id or text[:32],
-                    pushed_at=now_dt,
-                    payload_kind=payload_kind,
-                    payload_preview=text[:80],
-                ))
+                marker = getattr(self._state_store, "mark_delivery", None)
+                if delivery_key and marker is not None:
+                    marker(self._session_key, delivery_key, now_dt)
+                else:
+                    self._state_store.record_delivery(DeliveryRecord(
+                        session_key=self._session_key,
+                        message_id=message_id or delivery_key or text[:32],
+                        pushed_at=now_dt,
+                        payload_kind=payload_kind,
+                        payload_preview=text[:80],
+                    ))
             except Exception as exc:
                 logger.warning("[deliver] 投递落库失败（发送已完成）: %s", exc)
 
@@ -152,13 +169,30 @@ class ProactiveDeliverer:
             logger.warning("[deliver] tick 日志写入失败: %s", exc)
 
 class ProactiveDeliverModule:
-    """deliver 阶段的 phase 模块壳。"""
+    """deliver 阶段的 phase 模块壳。
+
+    发送结果写回 frame.slots，并给本轮 tick 收尾：
+      - 仅作背景的发送（回退窗口开启且未引用任何条目）记入频控流水
+      - on_sent_fn / on_failed_fn：发送成功 / 失败后的回调
+        （数据源确认等副作用由调用方注入）
+      - 审计收尾（终止动作 / 投递状态 / 插件效应）
+    """
 
     slot = "deliver"
     phase = "proactive.deliver"
 
-    def __init__(self, deliverer: ProactiveDeliverer) -> None:
+    def __init__(
+        self,
+        deliverer: ProactiveDeliverer,
+        *,
+        audit: Any = None,
+        on_sent_fn: Callable[[Any], Awaitable[None]] | None = None,
+        on_failed_fn: Callable[[Any], Awaitable[None]] | None = None,
+    ) -> None:
         self._deliverer = deliverer
+        self._audit = audit
+        self._on_sent_fn = on_sent_fn
+        self._on_failed_fn = on_failed_fn
 
     async def run(self, frame: ProactiveFrame) -> ProactiveFrame:
         decision = str(frame.slots.get(SLOT_DECISION) or DECISION_SKIP)
@@ -166,14 +200,52 @@ class ProactiveDeliverModule:
             frame.slots[SLOT_DELIVERED] = False
             frame.slots[SLOT_DELIVERY_STATUS] = "skipped"
             frame.slots[SLOT_DELIVERY_REASON] = f"decision={decision}"
+            await self._finish(frame, "skipped")
             return frame
 
         message = str(frame.slots.get(SLOT_DRAFT_MESSAGE) or "")
         message_id = str(frame.slots.get("message_id") or "")
+        delivery_key = str(frame.slots.get("delivery_key") or "")
         result = await self._deliverer.deliver(
-            message, message_id=message_id,
+            message, message_id=message_id, delivery_key=delivery_key,
         )
         frame.slots[SLOT_DELIVERED] = result["delivered"]
         frame.slots[SLOT_DELIVERY_STATUS] = result["status"]
         frame.slots[SLOT_DELIVERY_REASON] = result["reason"]
+
+        ctx = ensure_tick_context(frame)
+        if result["delivered"]:
+            self._mark_context_only(ctx)
+            await self._notify(self._on_sent_fn, ctx)
+        else:
+            await self._notify(self._on_failed_fn, ctx)
+        await self._finish(frame, result["status"])
         return frame
+
+    def _mark_context_only(self, ctx: Any) -> None:
+        """回退窗口开启且未引用条目 → 记一次"仅作背景"发送。"""
+        if not ctx.context_as_fallback_open or ctx.cited_item_ids:
+            return
+        marker = getattr(self._deliverer.state_store, "mark_context_only_send", None)
+        if marker is None:
+            return
+        try:
+            marker(self._deliverer.session_key)
+        except Exception as exc:
+            logger.warning("[deliver] 仅作背景发送记录失败: %s", exc)
+
+    @staticmethod
+    async def _notify(hook: Callable[[Any], Awaitable[None]] | None, ctx: Any) -> None:
+        if hook is None:
+            return
+        try:
+            await hook(ctx)
+        except Exception as exc:
+            logger.warning("[deliver] 发送后回调失败: %s", exc)
+
+    async def _finish(self, frame: ProactiveFrame, status: str) -> None:
+        """本轮收尾：清正文缓存 + 审计落库。"""
+        ctx = ensure_tick_context(frame)
+        ctx.content_store.clear()
+        if self._audit is not None:
+            self._audit.finish(ctx, frame.slots, delivery_status=status)
