@@ -2,22 +2,23 @@
 
 设计思想：
 
-  - 每轮 prompt 阶段读取当前 VAD 情绪状态（半衰期衰减后的
-    快照），计算两个输出写入 frame.slots：
+  - 每轮 prompt 阶段读取当前 VAD 情绪状态（时间衰减后的快照），
+    计算两个输出写入 frame.slots：
       1. proactive:prompt:system_bottom:emotion
          —— 附加到系统提示词底部的语气区块
-         （如"用户当前情绪积极，可适度主动关怀"）
+         （当前 VAD + 语气约束 + 发送克制程度）
       2. proactive:effect:emotion
-         —— 效应审计 dict（VAD 三维 / tone / 阈值调整 /
-            final_threshold），供观测与策略追踪
-  - 阈值调整机制：积极情绪小幅降门槛（更愿意推），
-    消极情绪小幅升门槛（少打扰）—— compute_tick_effect
-    已实现，本模块负责把 base_threshold 从 frame.slots
-    读入（缺省 0.60）并把效应写回
-  - 情绪数据库不可用（连接失败等）→ 静默跳过，
-    不阻断管线
+         —— 效应审计 dict（阈值调整量 + metadata：VAD 三维 /
+            基准与生效阈值 / 语气标签 / 预期效果）
+  - 阈值调整：支配感高小幅降门槛（更愿意推），支配感低升门槛
+    （少打扰）；唤醒度由用户在线能量推导
+  - 输入全部来自初始槽位：
+      proactive:base_judge_send_threshold  基准发送阈值（缺省 0.60）
+      proactive:last_user_at                会话心跳（算在线能量）
+      proactive:session_key                 会话键
+  - 情绪数据库不可用（连接失败等）→ 静默跳过，不阻断管线
 
-复用 mind/emotion_state 的 compute_tick_effect / EmotionState。
+复用 mind.emotion_state 的 compute_tick_effect。
 
 """
 
@@ -27,6 +28,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from initiative.energy import compute_energy
 from initiative.proactive_frame import ProactiveFrame
 from mind.emotion_state import compute_tick_effect, open_db
 
@@ -35,6 +37,8 @@ logger = logging.getLogger(__name__)
 SLOT_PROMPT_SECTION = "proactive:prompt:system_bottom:emotion"
 SLOT_EFFECT = "proactive:effect:emotion"
 SLOT_BASE_THRESHOLD = "proactive:base_judge_send_threshold"
+SLOT_LAST_USER_AT = "proactive:last_user_at"
+SLOT_SESSION_KEY = "proactive:session_key"
 
 DEFAULT_BASE_THRESHOLD = 0.60
 
@@ -69,12 +73,18 @@ class EmotionPromptModule:
             return "", None
 
         try:
-            base_threshold = _read_threshold(frame)
             effect = compute_tick_effect(
                 conn,
                 tick_id=f"frame:{frame.input.started_at.isoformat()}",
-                session_key=str(frame.input.session_key),
-                base_threshold=base_threshold,
+                session_key=str(
+                    frame.slots.get(SLOT_SESSION_KEY)
+                    or frame.input.session_key
+                ),
+                base_threshold=_read_threshold(frame),
+                energy=compute_energy(
+                    frame.slots.get(SLOT_LAST_USER_AT),
+                    frame.input.started_at,
+                ),
                 now=frame.input.started_at,
             )
         except Exception as exc:
@@ -86,7 +96,7 @@ class EmotionPromptModule:
             except Exception:
                 pass
 
-        return effect.prompt_section, _effect_dict(effect, base_threshold)
+        return effect.prompt_section, effect.as_effect_dict()
 
 def _read_threshold(frame: ProactiveFrame) -> float:
     """从 frame.slots 读基准阈值（缺省 0.60），越界裁到 [0, 1]。"""
@@ -98,17 +108,3 @@ def _read_threshold(frame: ProactiveFrame) -> float:
     except (TypeError, ValueError):
         return DEFAULT_BASE_THRESHOLD
     return max(0.0, min(1.0, value))
-
-def _effect_dict(effect: Any, base_threshold: float) -> dict[str, Any]:
-    """效应对象 → 审计 dict（含 base/final 阈值与调整量）。"""
-    return {
-        "provider_name": "emotion",
-        "valence": effect.valence,
-        "arousal": effect.arousal,
-        "dominance": effect.dominance,
-        "tone_label": effect.tone_label,
-        "expected_effect": effect.expected_effect,
-        "base_threshold": base_threshold,
-        "final_threshold": effect.final_threshold,
-        "threshold_delta": effect.threshold_delta,
-    }

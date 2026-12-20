@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -19,7 +19,9 @@ from initiative.proactive_daynight_module import (
 from initiative.proactive_emotion_module import (
     SLOT_BASE_THRESHOLD,
     SLOT_EFFECT as EM_EFFECT,
+    SLOT_LAST_USER_AT,
     SLOT_PROMPT_SECTION,
+    SLOT_SESSION_KEY,
     EmotionPromptModule,
 )
 from initiative.proactive_frame import new_frame
@@ -169,42 +171,80 @@ class EmotionModuleTest(unittest.IsolatedAsyncioTestCase):
         mod = self._mod()
         frame = await mod.run(new_frame("web:u1"))
         self.assertIn(SLOT_PROMPT_SECTION, frame.slots)
-        self.assertIn("中性", frame.slots[SLOT_PROMPT_SECTION])
+        section = frame.slots[SLOT_PROMPT_SECTION]
+        self.assertIn("当前 VAD", section)
+        self.assertIn("语气约束", section)
         effect = frame.slots[EM_EFFECT]
         self.assertEqual(effect["provider_name"], "emotion")
-        self.assertEqual(effect["tone_label"], "neutral")
-        self.assertEqual(effect["base_threshold"], 0.60)
+        self.assertEqual(effect["metadata"]["tone_label"], "neutral")
+        self.assertEqual(effect["metadata"]["base_threshold"], 0.6)
+        self.assertEqual(effect["prompt_section"], section)
+        self.assertEqual(effect["threshold_delta"], 0.0)
 
-    async def test_positive_state_adjusts_threshold_down(self) -> None:
+    async def test_high_dominance_adjusts_threshold_down(self) -> None:
         conn = open_db(self.db_path)
         try:
             for i in range(8):
                 apply_feedback(
-                    conn, source_event_id=f"e{i}", source_plugin="t",
-                    session_key="s", feedback_type="explicit_quote",
+                    conn, source_event_id=f"e{i}", session_key="s",
+                    feedback_type="explicit_quote",
                 )
         finally:
             conn.close()
         mod = self._mod()
         frame = await mod.run(new_frame("web:u1"))
         effect = frame.slots[EM_EFFECT]
-        self.assertEqual(effect["tone_label"], "positive")
-        self.assertLess(effect["final_threshold"], effect["base_threshold"])
-        self.assertIn("积极", frame.slots[SLOT_PROMPT_SECTION])
+        self.assertEqual(effect["metadata"]["tone_label"], "bright_confident")
+        self.assertLess(
+            effect["metadata"]["final_threshold"],
+            effect["metadata"]["base_threshold"],
+        )
+        self.assertEqual(effect["threshold_delta"], -0.04)
+        # 语气约束进入提示词区块
+        self.assertIn("分享欲", frame.slots[SLOT_PROMPT_SECTION])
+
+    async def test_recent_user_activity_gives_calm_tone(self) -> None:
+        open_db(self.db_path).close()
+        mod = self._mod()
+        frame = new_frame("web:u1", slots={
+            SLOT_LAST_USER_AT: datetime.now(timezone.utc) - timedelta(minutes=1),
+        })
+        result = await mod.run(frame)
+        effect = result.slots[EM_EFFECT]
+        self.assertEqual(effect["metadata"]["tone_label"], "calm")
+        self.assertLess(effect["metadata"]["arousal"], -0.9)
 
     async def test_base_threshold_read_from_slots(self) -> None:
         open_db(self.db_path).close()
         mod = self._mod()
         frame = new_frame("s", slots={SLOT_BASE_THRESHOLD: 0.75})
         result = await mod.run(frame)
-        self.assertEqual(result.slots[EM_EFFECT]["base_threshold"], 0.75)
+        self.assertEqual(
+            result.slots[EM_EFFECT]["metadata"]["base_threshold"], 0.75
+        )
 
     async def test_base_threshold_out_of_range_clamped(self) -> None:
         open_db(self.db_path).close()
         mod = self._mod()
         frame = new_frame("s", slots={SLOT_BASE_THRESHOLD: 2.0})
         result = await mod.run(frame)
-        self.assertEqual(result.slots[EM_EFFECT]["base_threshold"], 1.0)
+        self.assertEqual(
+            result.slots[EM_EFFECT]["metadata"]["base_threshold"], 1.0
+        )
+        # 生效阈值钳在 [0.54, 0.78]
+        self.assertEqual(
+            result.slots[EM_EFFECT]["metadata"]["final_threshold"], 0.78
+        )
+
+    async def test_session_key_read_from_slots(self) -> None:
+        open_db(self.db_path).close()
+        mod = self._mod()
+        frame = new_frame("web:u1", slots={SLOT_SESSION_KEY: "tg:9"})
+        await mod.run(frame)
+        row = open_db(self.db_path).execute(
+            "SELECT session_key FROM emotion_effects"
+        ).fetchone()
+        self.assertEqual(row["session_key"], "tg:9")
 
     async def test_missing_db_skips_silently(self) -> None:
         mod = EmotionPromptModule(Path(self._tmp.name) / "nope" / "x.db")
