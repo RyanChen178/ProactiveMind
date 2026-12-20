@@ -25,6 +25,7 @@
 from __future__ import annotations
 
 import logging
+from hashlib import sha1
 from typing import Any, Awaitable, Callable
 
 from initiative.proactive_frame import ProactiveFrame
@@ -117,8 +118,9 @@ class ProactiveSourceModule:
         self,
         source: ProactiveSource,
         *,
-        ack_fn: Callable[[str], Awaitable[None]] | None = None,
+        ack_fn: Callable[[str, int], Awaitable[None]] | None = None,
     ) -> None:
+        """ack_fn：async (复合键, 确认时长小时)，按源确认已处理的条目。"""
         self._source = source
         self._ack_fn = ack_fn
 
@@ -135,7 +137,7 @@ class ProactiveSourceModule:
             fallback_open=fallback_open
         )
 
-        frame.slots[SLOT_ALERTS] = alerts
+        frame.slots[SLOT_ALERTS] = [self._with_id(item) for item in alerts]
         frame.slots[SLOT_CONTENT_META] = [
             self._to_meta(item) for item in contents
         ]
@@ -143,18 +145,37 @@ class ProactiveSourceModule:
         return frame
 
     @staticmethod
-    def _to_meta(item: dict[str, Any]) -> dict[str, Any]:
+    def _item_id(item: dict[str, Any]) -> str:
+        """条目的稳定 id：显式 id / item_id / event_id 优先。
+
+        本地数据源的条目通常没有 id，用 "来源|内容" 的摘要生成，
+        保证同一条目在多轮 tick 间 id 稳定。
+        """
+        for name in ("id", "item_id", "event_id"):
+            value = str(item.get(name) or "").strip()
+            if value:
+                return value
+        digest = sha1(
+            f"{item.get('source') or ''}|{item.get('content') or ''}".encode(
+                "utf-8"
+            )
+        ).hexdigest()[:12]
+        return digest
+
+    @classmethod
+    def _with_id(cls, item: dict[str, Any]) -> dict[str, Any]:
+        row = dict(item)
+        row["id"] = cls._item_id(item)
+        return row
+
+    @classmethod
+    def _to_meta(cls, item: dict[str, Any]) -> dict[str, Any]:
         """归一化 content 元数据（复合 id / title / source / url）。
 
         id 统一成 "{source}:{id}" 复合键，与裁决工具的 item_ids 对齐；
         本身已是复合键或没有来源名时保持原样。
         """
-        raw_id = str(
-            item.get("id")
-            or item.get("item_id")
-            or item.get("event_id")
-            or ""
-        )
+        raw_id = cls._item_id(item)
         source = str(item.get("source") or "")
         compound_id = raw_id
         if raw_id and source and ":" not in raw_id:
@@ -166,15 +187,15 @@ class ProactiveSourceModule:
             "url": str(item.get("url") or ""),
         }
 
-    async def ack(self, compound_key: str) -> bool:
-        """按复合键确认数据源；格式不对返回 False。"""
+    async def ack(self, compound_key: str, ttl_hours: int = 24) -> bool:
+        """按复合键确认数据源（带确认时长）；格式不对或未接确认函数返回 False。"""
         if self._ack_fn is None:
             return False
         if _split_compound_key(compound_key) is None:
             logger.warning("[source] 无效复合键: %r", compound_key)
             return False
         try:
-            await self._ack_fn(compound_key)
+            await self._ack_fn(compound_key, ttl_hours)
             return True
         except Exception as exc:
             logger.warning("[source] ack 失败 %s: %s", compound_key, exc)

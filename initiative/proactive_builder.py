@@ -9,11 +9,12 @@
         gate     昼夜 gate → 扩展贡献的 gate 模块 → 准入选通
                  （选通必须最后：它执行前面模块写入的通过概率）
         source   三路取数（data_sources 给出且未用网关时装配）
+        drift    没有任何候选数据时快速收尾（或进入 drift）
         prompt   情绪语气 → 反馈统计 → 扩展模块 → 基础提示词组装
                  （组装器必须最后：它汇总前面模块写入的状态区块）
         judge    agent 裁决循环（LLM 给出才装配）
         resolve  三段查重（恒装配）
-        deliver  投递执行（发送函数 + 状态库给出才装配）
+        deliver  投递执行 + 数据源确认（发送函数 + 状态库给出才装配）
         schedule 下一轮间隔（恒装配）
   - 准入选通 / 审计日志 / 频控配额都依赖状态库：状态库给出才装配
   - loop 通过 kernel 执行每一轮（初始槽位注入 + 网关预取在 kernel 里）
@@ -42,6 +43,7 @@ from initiative.proactive_anyaction import AnyActionGate, QuotaStore
 from initiative.proactive_audit import TickAudit
 from initiative.proactive_daynight_module import DayNightConfig, DayNightGateModule
 from initiative.proactive_deliver import ProactiveDeliverModule, ProactiveDeliverer
+from initiative.proactive_drift_module import ProactiveDriftModule
 from initiative.proactive_emotion_module import EmotionPromptModule
 from initiative.proactive_feedback_module import FeedbackStatsModule
 from initiative.proactive_gateway import DataGateway
@@ -89,6 +91,12 @@ class ProactiveEngineDeps:
     persist_proactive_fn: Callable[[str, list[str]], Awaitable[None]] | None = None
     deduper: Any = None
     recent_proactive_fn: Callable[[], list] = lambda: []
+    # 数据源确认：async (复合键, 确认时长小时) / async (复合键)
+    # —— 投递后按本轮结局确认已处理的条目（未提供则不确认）
+    ack_fn: Callable[[str, int], Awaitable[None]] | None = None
+    alert_ack_fn: Callable[[str], Awaitable[None]] | None = None
+    # drift 运行器：async run(ctx) -> bool（是否进入 drift）
+    drift_runner: Any = None
     # 被动忙判定：(session_key) -> bool，被动对话进行中时为 True
     passive_busy_fn: Callable[[str], bool] | None = None
     rng: random.Random | None = None
@@ -143,8 +151,19 @@ def build_proactive_engine(
             getattr(cfg, "agent_tick_content_limit", 5) or 5
         )
         modules.append(ProactiveSourceModule(
-            ProactiveSource(deps.data_sources, content_limit=content_limit)
+            ProactiveSource(deps.data_sources, content_limit=content_limit),
+            ack_fn=deps.ack_fn,
         ))
+
+    # ── drift 阶段：无候选数据时快速收尾（或进入 drift）─────────────
+    record_action_fn = _record_action_fn(any_action_gate)
+    modules.append(ProactiveDriftModule(
+        cfg=cfg,
+        state_store=deps.state_store,
+        drift_runner=deps.drift_runner,
+        audit=audit,
+        on_drift_entered_fn=record_action_fn,
+    ))
 
     # ── prompt 阶段：状态区块先行，基础组装器最后 ──────────────────
     if deps.emotion_db_path is not None:
@@ -160,11 +179,6 @@ def build_proactive_engine(
         max_steps = deps.judge_max_steps
         if max_steps is None:
             max_steps = int(getattr(cfg, "agent_tick_max_steps", 12) or 12)
-        record_action_fn = None
-        if any_action_gate is not None:
-            def record_action_fn(now_utc: datetime) -> None:
-                any_action_gate.record_action(now_utc=now_utc)
-
         modules.append(AgentJudgeModule(
             tool_pick_fn=build_tool_pick_fn(
                 deps.llm_provider, max_tokens=deps.llm_max_tokens
@@ -201,6 +215,8 @@ def build_proactive_engine(
         ), audit=audit,
             before_send_fn=_persist_hook(deps),
             on_sent_fn=_on_sent_hook(deps, session_key),
+            ack_fn=deps.ack_fn,
+            alert_ack_fn=deps.alert_ack_fn,
         ))
 
     # ── schedule 阶段：恒装配 ──────────────────────────────────────
@@ -247,6 +263,19 @@ def _last_user_at(presence: Any, session_key: str) -> datetime | None:
     except Exception as exc:
         logger.warning("[builder] 心跳读取失败: %s", exc)
         return None
+
+
+def _record_action_fn(
+    any_action_gate: Any,
+) -> Callable[[datetime], None] | None:
+    """给频控记账的回调（判定回复或进入 drift 时各记一次）。"""
+    if any_action_gate is None:
+        return None
+
+    def record_action_fn(now_utc: datetime) -> None:
+        any_action_gate.record_action(now_utc=now_utc)
+
+    return record_action_fn
 
 
 def _persist_hook(

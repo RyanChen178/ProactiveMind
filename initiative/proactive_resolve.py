@@ -28,11 +28,13 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from hashlib import sha1
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from initiative.proactive_agent_tools import compound_keys
 from initiative.proactive_frame import ProactiveFrame
 
 logger = logging.getLogger(__name__)
@@ -220,6 +222,110 @@ def build_ack_plan(
         if ttl is not None:
             plan.append((item_id, ttl))
     return plan
+
+
+# ── 按结局的数据源确认 ──────────────────────────────────────────────────────
+# 一轮 tick 的四种结局，各自对应一套确认计划：
+OUTCOME_SKIP = "skip"              # 模型选择不回复
+OUTCOME_POST_GUARD = "post_guard"  # 查重拦下（投递级 / 消息级）
+OUTCOME_SUCCESS = "success"        # 发送成功
+OUTCOME_SEND_FAILED = "send_failed"  # 发送失败
+# 查重拦截的两种原因（resolve 写在 decision_reason 槽位）
+POST_GUARD_REASONS = frozenset({"delivery_dedupe", "message_dedupe"})
+
+
+def ack_outcome_for(
+    *, decision: str, delivered: bool, decision_reason: str = ""
+) -> str:
+    """由 resolve 结论 + 投递结果推出本轮结局。"""
+    if decision == ACTION_SEND:
+        return OUTCOME_SUCCESS if delivered else OUTCOME_SEND_FAILED
+    if decision_reason in POST_GUARD_REASONS:
+        return OUTCOME_POST_GUARD
+    return OUTCOME_SKIP
+
+
+def plan_acks(ctx: Any, outcome: str) -> list[tuple[str, int | None]]:
+    """按结局生成确认计划：(复合键, 确认时长小时数)。
+
+    时长为 None 表示该键是告警，走告警确认通道。计划内键不重复、顺序稳定。
+
+      skip / send_failed ：只确认"明确不感兴趣"的条目（720h）
+      post_guard         ：被引用的内容 24h、被引用的告警、未被引用的告警、
+                           未引用但感兴趣的 24h、不感兴趣的 720h
+      success            ：被引用的内容 168h、被引用的告警、
+                           未引用但感兴趣的 24h、不感兴趣的 720h
+    """
+    alerts = compound_keys(ctx.fetched_alerts)
+    contents = compound_keys(ctx.fetched_contents)
+    cited = set(ctx.cited_item_ids)
+    interesting = set(ctx.interesting_item_ids)
+    discarded = set(ctx.discarded_item_ids)
+
+    plan: list[tuple[str, int | None]] = []
+    if outcome in (OUTCOME_SKIP, OUTCOME_SEND_FAILED):
+        plan.extend((key, DISCARDED_ACK_TTL_HOURS) for key in sorted(discarded))
+    elif outcome == OUTCOME_POST_GUARD:
+        plan.extend((key, POST_GUARD_ACK_TTL_HOURS) for key in sorted(cited - alerts))
+        plan.extend((key, None) for key in sorted(cited & alerts))
+        plan.extend((key, None) for key in sorted(alerts - cited))
+        plan.extend(
+            (key, POST_GUARD_ACK_TTL_HOURS)
+            for key in sorted((interesting - cited) - alerts)
+        )
+        plan.extend((key, DISCARDED_ACK_TTL_HOURS) for key in sorted(discarded))
+    elif outcome == OUTCOME_SUCCESS:
+        plan.extend((key, CITED_ACK_TTL_HOURS) for key in sorted(cited & contents))
+        plan.extend((key, None) for key in sorted(cited & alerts))
+        plan.extend(
+            (key, UNCITED_ACK_TTL_HOURS)
+            for key in sorted((interesting - cited) - alerts)
+        )
+        plan.extend((key, DISCARDED_ACK_TTL_HOURS) for key in sorted(discarded))
+
+    seen: set[str] = set()
+    unique: list[tuple[str, int | None]] = []
+    for key, ttl in plan:
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append((key, ttl))
+    return unique
+
+
+async def execute_ack_plan(
+    plan: list[tuple[str, int | None]],
+    ack_fn: Callable[[str, int], Awaitable[None]] | None,
+    alert_ack_fn: Callable[[str], Awaitable[None]] | None = None,
+    *,
+    alert_fallback_ttl: int = POST_GUARD_ACK_TTL_HOURS,
+) -> list[tuple[str, int | None]]:
+    """执行确认计划，返回实际执行过的 (键, 时长)。
+
+    ack_fn 缺席时整体不执行；告警键没有告警通道时退回普通确认，
+    时长取 alert_fallback_ttl（发送成功传 168，其余 24）；
+    单条失败只告警，不中断后续。
+    """
+    if ack_fn is None:
+        return []
+    executed: list[tuple[str, int | None]] = []
+    for key, ttl in plan:
+        try:
+            if ttl is None and alert_ack_fn is not None:
+                await alert_ack_fn(key)
+                executed.append((key, None))
+                continue
+            hours = int(ttl) if ttl is not None else int(alert_fallback_ttl)
+            await ack_fn(key, hours)
+            executed.append((key, hours))
+        except Exception as exc:
+            logger.warning("[resolve] 数据源确认失败 %s: %s", key, exc)
+    return executed
+
+
+def alert_fallback_ttl_for(outcome: str) -> int:
+    """告警键退回普通确认时的时长：发送成功 168h，其余 24h。"""
+    return CITED_ACK_TTL_HOURS if outcome == OUTCOME_SUCCESS else POST_GUARD_ACK_TTL_HOURS
 
 class ProactiveResolveModule:
     """resolve 阶段的 phase 壳。"""

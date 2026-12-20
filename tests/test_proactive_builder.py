@@ -82,8 +82,8 @@ class MinimalBuildTest(unittest.IsolatedAsyncioTestCase):
 
     def test_module_count_minimal(self) -> None:
         kernel, _ = build_proactive_engine(_cfg())
-        # 昼夜 gate + prompt + resolve + schedule = 4
-        self.assertEqual(len(kernel._all_modules()), 4)
+        # 昼夜 gate + drift + prompt + resolve + schedule = 5
+        self.assertEqual(len(kernel._all_modules()), 5)
 
     async def test_minimal_tick_runs(self) -> None:
         kernel, loop = build_proactive_engine(_cfg())
@@ -148,9 +148,20 @@ class FullBuildTest(unittest.IsolatedAsyncioTestCase):
                 frame.output = ProactiveTickResult(base_score=0.66)
                 return frame
 
-        deps = ProactiveEngineDeps(extra_modules=[FakeJudge()])
+        class OpenFallback:
+            # 没有候选数据时 drift 阶段会提前收尾：打开回退窗口让管线走到 judge
+            slot = "test_open_fallback"
+            phase = "proactive.gate"
+
+            async def run(self, frame):
+                frame.slots["context_as_fallback_open"] = True
+                return frame
+
+        deps = ProactiveEngineDeps(
+            extra_modules=[OpenFallback(), FakeJudge()]
+        )
         kernel, _ = build_proactive_engine(_cfg(), deps)
-        self.assertEqual(len(kernel._all_modules()), 5)
+        self.assertEqual(len(kernel._all_modules()), 7)
         score = await kernel.run_tick("s")
         self.assertAlmostEqual(score, 0.66)
 

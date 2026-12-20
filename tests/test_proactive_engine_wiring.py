@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, call
 
 from initiative.presence import PresenceStore
 from initiative.proactive_builder import (
@@ -552,6 +553,141 @@ class DeliverySideEffectsTest(_EngineCase):
         # 发送失败不落投递指纹 → 冷却不计、查重不拦
         self.assertEqual(self.state.count_deliveries_in_window(SESSION, 1), 0)
 
+
+class FastSkipTest(_EngineCase):
+    """没有任何候选数据时不叫醒模型。"""
+
+    async def test_no_data_never_calls_llm(self) -> None:
+        provider = _ScriptedProvider(REPLY_SCRIPT)   # 模型本来会回复
+        kernel, _ = self._build(provider, self._gateway())
+        score = await kernel.run_tick(SESSION)
+
+        self.assertIsNone(score)
+        self.assertEqual(provider.calls, [])
+        self.assertEqual(self.sent, [])
+        runs = self.state.recent_tick_runs(SESSION)
+        self.assertEqual(runs[0]["terminal_action"], "skip")
+        self.assertEqual(runs[0]["skip_reason"], "no_content")
+        self.assertEqual(runs[0]["steps_taken"], 0)
+
+    async def test_fallback_open_goes_to_judge_without_data(self) -> None:
+        self.cfg = _cfg(agent_tick_context_prob=1.0)
+        provider = _ScriptedProvider(SKIP_SCRIPT)
+        kernel, _ = self._build(provider, self._gateway())
+        score = await kernel.run_tick(SESSION)
+        self.assertEqual(score, 0.0)
+        self.assertEqual(len(provider.calls), 2)
+
+
+class AckWiringTest(_EngineCase):
+    """投递后按结局确认数据源。"""
+
+    async def test_success_acks_only_cited_content(self) -> None:
+        ack, alert_ack = AsyncMock(), AsyncMock()
+        provider = _ScriptedProvider(REPLY_SCRIPT)
+        kernel, _ = self._build(
+            provider,
+            self._gateway(alerts=[ALERT], contents=[CONTENT]),
+            ack_fn=ack, alert_ack_fn=alert_ack,
+        )
+        await kernel.run_tick(SESSION)
+
+        ack.assert_called_once_with("feed:c1", 168)
+        alert_ack.assert_not_called()   # 未被引用的告警留给后面的轮次
+
+    async def test_skip_acks_discarded(self) -> None:
+        ack = AsyncMock()
+        provider = _ScriptedProvider(SKIP_SCRIPT)
+        kernel, _ = self._build(
+            provider, self._gateway(contents=[CONTENT]), ack_fn=ack,
+        )
+        await kernel.run_tick(SESSION)
+        ack.assert_called_once_with("feed:c1", 720)
+
+    async def test_delivery_dedupe_acks_post_guard(self) -> None:
+        self.cfg = _cfg(agent_tick_delivery_cooldown_hours=0)
+        ack, alert_ack = AsyncMock(), AsyncMock()
+        kernel, _ = self._build(
+            _ScriptedProvider(REPLY_SCRIPT + REPLY_SCRIPT),
+            self._gateway(alerts=[ALERT], contents=[CONTENT]),
+            ack_fn=ack, alert_ack_fn=alert_ack,
+        )
+        await kernel.run_tick(SESSION)   # 首轮：发送成功
+        await kernel.run_tick(SESSION)   # 次轮：投递指纹查重拦下
+
+        # 首轮：被引用的内容 168h
+        self.assertIn(call("feed:c1", 168), ack.call_args_list)
+        # 次轮：被引用的内容降到 24h；全部告警走告警通道
+        self.assertIn(call("feed:c1", 24), ack.call_args_list)
+        alert_ack.assert_called_once_with("alarm:a1")
+
+    async def test_send_failure_acks_discarded(self) -> None:
+        ack = AsyncMock()
+        script = [
+            {"id": "1", "name": "mark_not_interesting",
+             "input": {"item_ids": ["feed:c1"]}},
+            {"id": "2", "name": "message_push", "input": {"message": "推送"}},
+            {"id": "3", "name": "finish_turn", "input": {"decision": "reply"}},
+        ]
+        kernel, _ = self._build(
+            _ScriptedProvider(script), self._gateway(contents=[CONTENT]),
+            send_fn=self._failing_send, ack_fn=ack,
+        )
+        await kernel.run_tick(SESSION)
+        ack.assert_called_once_with("feed:c1", 720)
+
+    async def _failing_send(self, message: str) -> bool:
+        return False
+
+
+class LocalSourcesPathTest(_EngineCase):
+    """本地三路数据源路径：条目没有显式 id 也能走完整链路。"""
+
+    async def test_local_items_get_stable_ids_and_are_acked(self) -> None:
+        from initiative.data_sources import DataSourceManager
+        from initiative.proactive_source import ProactiveSourceModule
+
+        ds = DataSourceManager()
+        ds.content_source._score_threshold = 0.0
+        ds.content_source.add_content("NAVI 夺冠")
+        content_id = "content:" + ProactiveSourceModule._item_id(
+            {"source": "content", "content": "NAVI 夺冠"}
+        )
+
+        ack = AsyncMock()
+        provider = _ScriptedProvider([
+            {"id": "1", "name": "mark_interesting",
+             "input": {"item_ids": [content_id]}},
+            {"id": "2", "name": "message_push",
+             "input": {"message": "NAVI 夺冠了", "evidence": [content_id]}},
+            {"id": "3", "name": "finish_turn", "input": {"decision": "reply"}},
+        ])
+        kernel, _ = self._build(
+            provider, gateway=None, data_sources=ds, ack_fn=ack,
+        )
+        score = await kernel.run_tick(SESSION)
+
+        self.assertEqual(score, 0.0)
+        self.assertEqual(self.sent, ["NAVI 夺冠了"])
+        ack.assert_called_once_with(content_id, 168)
+        # 模型看到的第一轮消息里带着这条候选
+        self.assertIn("NAVI 夺冠", str(provider.calls[0][1]["content"]))
+
+    async def test_local_items_ids_stable_across_ticks(self) -> None:
+        from initiative.data_sources import DataSourceManager
+        from initiative.proactive_source import ProactiveSource, ProactiveSourceModule
+
+        async def fetch_id() -> str:
+            ds = DataSourceManager()
+            ds.content_source._score_threshold = 0.0
+            ds.content_source.add_content("同一条内容")
+            module = ProactiveSourceModule(ProactiveSource(ds))
+            frame = await module.run(new_frame("s", {}))
+            return frame.slots["proactive:content_meta"][0]["id"]
+
+        first, second = await fetch_id(), await fetch_id()
+        self.assertEqual(first, second)
+        self.assertTrue(first.startswith("content:"))
 
 if __name__ == "__main__":
     unittest.main()

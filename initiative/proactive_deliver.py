@@ -28,16 +28,26 @@ import logging
 from typing import Any, Awaitable, Callable
 
 from initiative.proactive_frame import ProactiveFrame
+from initiative.proactive_resolve import (
+    OUTCOME_SEND_FAILED,
+    OUTCOME_SUCCESS,
+    ack_outcome_for,
+    alert_fallback_ttl_for,
+    execute_ack_plan,
+    plan_acks,
+)
 from initiative.proactive_state import DeliveryRecord
 from initiative.proactive_tick_context import ensure_tick_context
 
 logger = logging.getLogger(__name__)
 
 SLOT_DECISION = "decision"  # "send" | "skip"
+SLOT_DECISION_REASON = "decision_reason"
 SLOT_DRAFT_MESSAGE = "draft_message"
 SLOT_DELIVERED = "delivered"
 SLOT_DELIVERY_STATUS = "delivery_status"  # sent / deduped / failed / skipped
 SLOT_DELIVERY_REASON = "delivery_reason"
+SLOT_ACKS = "acks"  # 本轮执行过的数据源确认
 
 DECISION_SEND = "send"
 DECISION_SKIP = "skip"
@@ -174,8 +184,10 @@ class ProactiveDeliverModule:
     发送结果写回 frame.slots，并给本轮 tick 收尾：
       - before_send_fn：发送前回调（把主动消息记进会话等）
       - 仅作背景的发送（回退窗口开启且未引用任何条目）记入频控流水
+      - 数据源确认：按本轮结局执行确认计划（见 plan_acks），
+        执行过的条目写进 frame.slots["acks"]
       - on_sent_fn / on_failed_fn：发送成功 / 失败后的回调
-        （心跳、数据源确认等副作用由调用方注入）
+        （心跳等副作用由调用方注入）
       - 审计收尾（终止动作 / 投递状态 / 插件效应）
     """
 
@@ -190,19 +202,31 @@ class ProactiveDeliverModule:
         before_send_fn: Callable[[Any], Awaitable[None]] | None = None,
         on_sent_fn: Callable[[Any], Awaitable[None]] | None = None,
         on_failed_fn: Callable[[Any], Awaitable[None]] | None = None,
+        ack_fn: Callable[[str, int], Awaitable[None]] | None = None,
+        alert_ack_fn: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self._deliverer = deliverer
         self._audit = audit
         self._before_send_fn = before_send_fn
         self._on_sent_fn = on_sent_fn
         self._on_failed_fn = on_failed_fn
+        self._ack_fn = ack_fn
+        self._alert_ack_fn = alert_ack_fn
 
     async def run(self, frame: ProactiveFrame) -> ProactiveFrame:
         decision = str(frame.slots.get(SLOT_DECISION) or DECISION_SKIP)
+        ctx = ensure_tick_context(frame)
+
         if decision != DECISION_SEND:
             frame.slots[SLOT_DELIVERED] = False
             frame.slots[SLOT_DELIVERY_STATUS] = "skipped"
             frame.slots[SLOT_DELIVERY_REASON] = f"decision={decision}"
+            outcome = ack_outcome_for(
+                decision=decision,
+                delivered=False,
+                decision_reason=str(frame.slots.get(SLOT_DECISION_REASON) or ""),
+            )
+            await self._ack(frame, ctx, outcome)
             await self._finish(frame, "skipped")
             return frame
 
@@ -210,7 +234,6 @@ class ProactiveDeliverModule:
         message_id = str(frame.slots.get("message_id") or "")
         delivery_key = str(frame.slots.get("delivery_key") or "")
 
-        ctx = ensure_tick_context(frame)
         await self._notify(self._before_send_fn, ctx)
         result = await self._deliverer.deliver(
             message, message_id=message_id, delivery_key=delivery_key,
@@ -221,11 +244,24 @@ class ProactiveDeliverModule:
 
         if result["delivered"]:
             self._mark_context_only(ctx)
+            await self._ack(frame, ctx, OUTCOME_SUCCESS)
             await self._notify(self._on_sent_fn, ctx)
         else:
+            await self._ack(frame, ctx, OUTCOME_SEND_FAILED)
             await self._notify(self._on_failed_fn, ctx)
         await self._finish(frame, result["status"])
         return frame
+
+    async def _ack(self, frame: ProactiveFrame, ctx: Any, outcome: str) -> None:
+        """按结局执行数据源确认，并把执行结果留在 frame.slots。"""
+        plan = plan_acks(ctx, outcome)
+        executed = await execute_ack_plan(
+            plan, self._ack_fn, self._alert_ack_fn,
+            alert_fallback_ttl=alert_fallback_ttl_for(outcome),
+        )
+        frame.slots[SLOT_ACKS] = [
+            {"key": key, "ttl_hours": ttl} for key, ttl in executed
+        ]
 
     def _mark_context_only(self, ctx: Any) -> None:
         """回退窗口开启且未引用条目 → 记一次"仅作背景"发送。"""

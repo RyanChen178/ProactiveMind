@@ -177,7 +177,26 @@ class AckTest(unittest.IsolatedAsyncioTestCase):
         mod, ack = self._module_with_ack()
         ok = await mod.ack("feed:item42")
         self.assertTrue(ok)
-        ack.assert_called_once_with("feed:item42")
+        ack.assert_called_once_with("feed:item42", 24)
+
+    async def test_ack_with_ttl(self) -> None:
+        mod, ack = self._module_with_ack()
+        await mod.ack("feed:item42", ttl_hours=168)
+        ack.assert_called_once_with("feed:item42", 168)
+
+    async def test_gateway_prefetched_slots_not_overwritten(self) -> None:
+        """kernel 已用网关预取过 → source 模块不覆盖它的快照。"""
+        m = DataSourceManager()
+        m.alert_source.add_alert("本地告警")
+        mod = ProactiveSourceModule(ProactiveSource(m))
+        frame = new_frame("s1", {
+            "proactive:alerts": [{"id": "g1"}],
+            "proactive:content_meta": [{"id": "feed:g2"}],
+        })
+        result = await mod.run(frame)
+        self.assertEqual(result.slots["proactive:alerts"], [{"id": "g1"}])
+        self.assertEqual(result.slots["proactive:content_meta"], [{"id": "feed:g2"}])
+        self.assertNotIn("proactive:context", result.slots)
 
     async def test_ack_invalid_key(self) -> None:
         mod, ack = self._module_with_ack()
